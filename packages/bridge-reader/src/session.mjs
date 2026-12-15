@@ -1,6 +1,7 @@
 import {randomBytes} from 'node:crypto'
 import {OWNER, SCOPE, fixture} from './mailbox.mjs'
-import {analyze,createMetadataIndex,extractActions} from './analysis.mjs'
+import {scan} from './scan.mjs'
+import {analyze,compareWindows,createMetadataIndex,extractActions} from './analysis.mjs'
 import {proposeFilter} from './filters.mjs'
 import {reconcile} from './monitor.mjs'
 import {createReviewQueue} from './review.mjs'
@@ -8,20 +9,16 @@ import {descriptors,validate} from './tools.mjs'
 
 const token = () => randomBytes(24).toString('hex')
 const check = condition => {if (!condition) throw new Error('Invalid or unavailable request')}
-const fold = s => s.normalize('NFC').toLowerCase()
 const ttl = 600_000
-const epoch = value => {
-  check(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value))
-  const ms = Date.parse(value)
-  check(Number.isFinite(ms) && new Date(ms).toISOString()===value.replace(/(:\d\d)Z$/,'$1.000Z'))
-  return ms
-}
+const catalog = {labels:['Review','Followup','Lab Updates'],folders:['Inbox','Archive','Review']}
 
 export function createSession(options={}) {
   check(Object.keys(options).every(k=>['profile','index','box','now'].includes(k)))
   const {profile='metadata',index=false,box=fixture(),now=Date.now}=options
   const tools=descriptors(profile,index)
   const queue=createReviewQueue({now})
+  const grants=new Set(), pending=new Map()
+  let lastScan=null
   const handles=new Map(), reverse=new Map(), cursors=new Map(), undos=new Map()
   let history=index ? createMetadataIndex({enabled:true,ttlMs:ttl}) : null
   const historyUntil = index ? now()+ttl : 0
@@ -34,6 +31,8 @@ export function createSession(options={}) {
     reverse.clear()
     cursors.clear()
     undos.clear()
+    grants.clear()
+    pending.clear()
   }
   function clock(){
     const time=now()
@@ -51,6 +50,7 @@ export function createSession(options={}) {
     check(box.up && typeof box.generation==='string' && box.generation.length>0)
     const current=JSON.stringify([SCOPE.account,SCOPE.folder,box.generation,box.revision])
     if (current!==bound){
+      grants.clear()
       handles.clear()
       reverse.clear()
       cursors.clear()
@@ -58,6 +58,7 @@ export function createSession(options={}) {
       bound=current
     }
     for (const [h,entry] of handles) if(entry.expires<=time){
+      grants.delete(h)
       handles.delete(h)
       reverse.delete(entry.uid)
       history?.clear()
@@ -80,32 +81,22 @@ export function createSession(options={}) {
     }
     return {handle,from,subject,receivedAt,unread,size}
   }
-  function find(args){
-    const since=args.since ? epoch(args.since) : -Infinity
-    const before=args.before ? epoch(args.before) : Infinity
-    check(since<before)
-    const max=Math.min(250,remaining)
-    check(max>0)
-    const {rows,complete}=box.headers(max)
-    remaining-=rows.length
-    const ids=new Set()
-    for(const row of rows){
-      check(Number.isInteger(row.uid) && row.uid>0 && row.uid<=0xffff_ffff && !ids.has(row.uid))
-      // Malformed headers cannot silently fall out of an otherwise complete scan.
-      check(typeof row.receivedAt==='string')
-      epoch(row.receivedAt)
-      check(typeof row.from==='string' && row.from.length<=512 &&
-            typeof row.subject==='string' && row.subject.length<=1024 &&
-            !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(row.from+row.subject) &&
-            typeof row.unread==='boolean' && Number.isSafeInteger(row.size) && row.size>=0)
-      ids.add(row.uid)
-    }
-    // Sorting by INTERNALDATE preserves the order of imported mail.
-    const matches=rows.filter(r=>Date.parse(r.receivedAt)>=since && Date.parse(r.receivedAt)<before &&
-      (!args.from || fold(r.from).includes(fold(args.from))) &&
-      (!args.subjectContains || fold(r.subject).includes(fold(args.subjectContains))))
-      .sort((a,b)=>Date.parse(b.receivedAt)-Date.parse(a.receivedAt) || b.uid-a.uid)
-    return {matches,coverage:{complete,examined:rows.length,scope:SCOPE.folder,asOf:new Date(clock()).toISOString()}}
+  function select(ids){
+    sync()
+    check(profile!=='metadata' && Array.isArray(ids) && ids.length>0 &&
+      new Set(ids).size===ids.length && ids.length<=bodies)
+    ids.forEach(resolve)
+    grants.clear()
+    for (const id of ids) grants.add(id)
+    return {selected:ids.length}
+  }
+  function find(args,mode='list'){
+    const limit=Math.min(250,remaining)
+    check(limit>0)
+    const result=scan(box,args,{limit,mode,now:clock})
+    remaining-=result.coverage.examined
+    lastScan=result.coverage.asOf
+    return result
   }
   function list(args){
     let page
@@ -129,7 +120,7 @@ export function createSession(options={}) {
       try { history.add(rows) }
       catch { history.close(); history=null }
     }
-    return {untrusted:true,...page.coverage,rows,cursor}
+    return {untrusted:true,...page.coverage,rows,cursor,returned:rows.length,hasMore:!!cursor}
   }
   function targets(action){
     if(!action.handles) return []
@@ -140,15 +131,30 @@ export function createSession(options={}) {
   }
   // This is a simulated human path. Nothing in the MCP descriptor table
   // publishes review, decide, undo, an account switch or a generic dispatcher.
+  function propose(action,preview=[],replyToHandle){
+    const time=sync()
+    for (const [id,entry] of pending) if (entry.expires<=time) pending.delete(id)
+    const receipt=queue.propose(action,JSON.stringify([profile,bound,replyToHandle,preview]))
+    pending.set(receipt.id,{expires:receipt.expiresAt,bound,expected:JSON.stringify(preview),replyToHandle})
+    return receipt
+  }
   function review(id){
     sync()
     const view=queue.review(id)
-    return {...view,targets:targets(view.action)}
+    const entry=pending.get(id)
+    const current=targets(entry?.replyToHandle ? {handles:[entry.replyToHandle]} : view.action)
+    check(entry?.bound===bound && entry.expected===JSON.stringify(current))
+    return {...view,account:SCOPE.account,folder:SCOPE.folder,targets:current,
+      replyToHandle:entry.replyToHandle??null,reversible:!!view.action.handles,simulated:true}
   }
-  function apply(action){
+  async function apply(action,claim){
     sync()
     if(action.kind==='draft' || action.kind==='send'){
       check(action.from===OWNER)
+      if(claim){
+        const receipt=await claim(action)
+        if(receipt.status!=='accepted') return {...receipt,ok:false,simulated:true}
+      }
       const sink=action.kind==='draft' ? box.drafts : box.outbox
       sink.push(action)
       return {simulated:true,kind:action.kind,ordinal:sink.length}
@@ -160,18 +166,26 @@ export function createSession(options={}) {
       if(action.kind==='move') row.folder=action.value
       if(action.kind==='flag') row.unread=action.value==='unread'
     }
+    const changed=previous.filter(({row,folder,labels,unread}) =>
+      row.folder!==folder || row.unread!==unread || JSON.stringify(row.labels)!==JSON.stringify(labels)).length
+    if (!changed) return {simulated:true,changed:0}
     box.revision++
     const undoToken=token()
     undos.clear()
-    undos.set(undoToken,{previous,revision:box.revision,generation:box.generation,expires:clock()+ttl})
+    undos.set(undoToken,{previous,post:rows.map(fingerprint),revision:box.revision,generation:box.generation,expires:clock()+ttl})
     sync()
-    return {simulated:true,changed:rows.length,undoToken}
+    return {simulated:true,changed,undoToken}
+  }
+  function fingerprint(row) {
+    return JSON.stringify([row.account,row.folder,row.uid,row.receivedAt,row.from,row.subject,
+      row.size,row.labels,row.unread])
   }
   function undo(key){
     const time=sync()
     const record=undos.get(key)
     check(record && record.revision===box.revision && record.generation===box.generation &&
-      record.expires>time && record.previous.every(p=>box.rows.includes(p.row)))
+      record.expires>time && record.previous.every((p,i)=>box.rows.includes(p.row) &&
+        fingerprint(p.row)===record.post[i]))
     undos.delete(key)
     for(const {row,...props} of record.previous) Object.assign(row,props)
     box.revision++
@@ -182,6 +196,8 @@ export function createSession(options={}) {
     clock()
     validate(tools,name,args)
     if (name==='mail_status') return {simulated:true,profile,ready:!!box.up && !!box.generation,
+      lastSuccessfulScan:lastScan,upstreamSync:'unknown',
+      error:!box.up?'unavailable':!box.generation?'missing-generation':null,
       scope:SCOPE.folder,metadataRemaining:remaining,bodyReadsRemaining:profile==='metadata'?0:bodies,index:!!history}
     if (name==='mail_monitor'){
       const snap={scope:JSON.stringify(SCOPE),at:new Date(clock()).toISOString(),generation:box.generation,
@@ -195,17 +211,22 @@ export function createSession(options={}) {
       case 'mail_list': return list(args)
       case 'mail_count':
       case 'mail_analyze': {
-        const {matches,coverage}=find(args)
-        const result=analyze(matches.map(({uid,...row})=>({...row,handle:String(uid)})),
-          {complete:coverage.complete})
+        const {currentStart,days,...filters}=args
+        check(currentStart ? !filters.since && !filters.before : !days)
+        const count=name==='mail_count'
+        const {matches,coverage}=find(filters,count?'count':'analyze')
+        // Aggregate-only requests never require sender/subject or message size.
+        const rows=matches.map(({uid,...row})=>({from:'',subject:'',size:0,...row,handle:String(uid)}))
+        const result=analyze(rows,{complete:coverage.complete})
         const {total,unread,daily,zone}=result
-        if(name==='mail_count') return {...coverage,total,unread,daily,zone}
-        return {...result,...coverage}
+        if(count) return {...coverage,total,unread,daily,zone}
+        const comparison=currentStart ? compareWindows(rows,{currentStart,days,complete:coverage.complete}):undefined
+        return {...result,...coverage,...(comparison?{comparison}:{})}
       }
       case 'mail_read_text':
       case 'mail_extract': {
         const {uid}=resolve(args.handle)
-        check(bodies>0)
+        check(bodies>0 && grants.delete(args.handle))
         bodies--
         const part=box.peek(uid)
         const data={untrusted:true,handle:args.handle,...part}
@@ -219,25 +240,33 @@ export function createSession(options={}) {
       }
       case 'mail_filter_preview': {
         const {handles:ids,...rule}=args
-        const preview=proposeFilter(rule,ids.map(h=>project(resolve(h))))
+        const preview=proposeFilter(rule,ids.map(h=>project(resolve(h))),catalog)
         return {...preview,untrusted:true,complete:false}
       }
       case 'mail_propose_message': {
         check([...args.to,...args.cc,...args.bcc].every(a=>/@example\.(com|org|net)$/i.test(a)))
-        return queue.propose({...args,from:OWNER})
+        const {replyToHandle,...message}=args
+        const preview=replyToHandle ? targets({handles:[replyToHandle]}) : []
+        if(replyToHandle) check(args.to.length===1 && args.to[0]===preview[0].from)
+        return propose({...message,from:OWNER},preview,replyToHandle)
       }
       case 'mail_propose_change': {
         if (args.kind==='move') check(args.value==='Archive')
         if (args.kind==='label') check(args.value==='Review')
         const preview=targets(args)
-        return {...queue.propose(args),targets:preview,untrusted:true}
+        return {...propose(args,preview),targets:preview,untrusted:true}
       }
       default: throw new Error('Unavailable operation')
     }
   }
-  function decide(id,decision){
+  function decide(id,decision,claim){
     sync()
-    return queue.decide(id,decision,apply)
+    const entry=pending.get(id)
+    return queue.decide(id,decision,action=>{
+      const current=targets(entry?.replyToHandle ? {handles:[entry.replyToHandle]} : action)
+      check(entry?.bound===bound && entry.expected===JSON.stringify(current))
+      return apply(action,claim)
+    })
   }
-  return Object.freeze({tools:structuredClone(tools),call,review,decide,undo,close})
+  return Object.freeze({tools:structuredClone(tools),call,select,review,decide,undo,close})
 }

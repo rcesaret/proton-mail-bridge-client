@@ -5,6 +5,7 @@ try {
   const run=(name,args={})=>session.call(name,args)
   const {rows}=run('mail_list')
   const {handle,from}=rows[0]
+  session.select([handle]) // simulated owner, outside the tool surface
   const {highlights,actions,deadlines}=run('mail_extract',{handle})
   const {total,unread,daily,complete}=run('mail_analyze')
   const {sieve,matches}=run('mail_filter_preview',

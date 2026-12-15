@@ -38,14 +38,14 @@ try {
     console.log(profiles[i].join(' '),tools.length,'tools')
   }
   const h=(await call(text,'mail_list')).rows[0].handle
-  assert.ok((await call(text,'mail_read_text',{handle:h})).text)
+  assert.ok((await text.callTool({name:'mail_read_text',arguments:{handle:h}})).isError)
   assert.ok((await lab.callTool({name:'mail_read_text',arguments:{handle:h}})).isError)
   const {rows}=await call(lab,'mail_list')
   const {handle,from}=rows[0]
   assert.equal((await call(lab,'mail_count')).total,6)
   assert.equal((await call(lab,'mail_analyze')).unread,4)
   assert.equal((await call(lab,'mail_history',{query:'México'})).totalMatches,1)
-  assert.ok((await call(lab,'mail_extract',{handle})).actions.length)
+  assert.ok((await lab.callTool({name:'mail_extract',arguments:{handle}})).isError)
   assert.equal((await call(lab,'mail_monitor')).status,'baseline')
   assert.equal((await call(lab,'mail_filter_preview',{
     from,subjectContains:'agenda',label:'Followup',handles:[handle]})).matches.length,1)

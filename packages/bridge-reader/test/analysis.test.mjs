@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { analyze, createMetadataIndex, extractActions } from "../src/analysis.mjs";
+import { analyze, compareWindows, createMetadataIndex, extractActions } from "../src/analysis.mjs";
 
 const row = (handle, extra = {}) => ({
   handle, from: "Sam <sam@example.invalid>", subject: "Project status", size: 100,
@@ -61,6 +61,120 @@ test("oversized text and quotes have hard output caps", () => {
   assert.equal(result.actions.length, 5);
   assert.equal(result.deadlines.length, 5);
   assert.ok(result.truncated);
+});
+
+test("English and Spanish date cues retain exact source positions and distinguish ambiguous deadlines", () => {
+  const text = [
+    "Hola \u{1f44b}",
+    "  \u00bfPodri\u0301as enviar el archivo antes del 17 de diciembre de 2026?",
+    "Por favor, confirma la entrega para el pr\u00f3ximo mi\u00e9rcoles.",
+    "Please confirm by 2026-12-19.",
+    "Deadline: January 2, 2027.",
+    "Fecha l\u00edmite: 03/04/2027.",
+    "Sent by courier. This was due to rain.",
+    "Un detalle para el equipo.",
+  ].join("\r\n");
+  const result = extractActions({ handle: "a", text });
+  assert.equal(result.actions.length, 3);
+  assert.deepEqual(result.deadlines.map(item => item.deadlineQualifier),
+    ["explicit", "ambiguous", "explicit", "explicit", "ambiguous"]);
+  assert.ok(result.context.unsupported.includes("ambiguous-deadline"));
+  for (const item of [...result.actions, ...result.deadlines, ...result.highlights]) {
+    assert.equal(text.slice(item.start, item.end), item.quote);
+  }
+  assert.ok(!result.truncated);
+});
+
+test("quoted history and possible resolution do not become new action candidates", () => {
+  for (const marker of ["On Tuesday, Sam wrote:", "El martes, Sam escribi\u00f3:", "--- Original Message ---"]) {
+    const text = [
+      "Please review by tomorrow.",
+      "> Please send by Monday.",
+      "No further action is required. Please disregard the deadline.",
+      "Ya lo envi\u00e9. Por favor ignora la fecha l\u00edmite anterior.",
+      marker,
+      "Please submit by Friday.",
+      "Env\u00eda el pago a m\u00e1s tardar el 10 de mayo de 2026.",
+    ].join("\n");
+    const result = extractActions({ handle: "b", text });
+    assert.deepEqual(result.actions.map(x => x.quote), ["Please review by tomorrow."]);
+    assert.equal(result.deadlines.length, 1);
+    assert.equal(result.context.quotedLines, 4);
+    assert.equal(result.context.resolvedLines, 2);
+    assert.ok(result.context.unsupported.includes("quoted-history"));
+    assert.ok(result.context.unsupported.includes("possible-resolution-or-cancellation"));
+    assert.doesNotMatch(JSON.stringify(result), /submit by Friday|unanswered/iu);
+  }
+});
+
+test("unsupported text and invalid dates remain inconclusive", () => {
+  const unknown = extractActions({ handle: "c", text: "\u3053\u3093\u306b\u3061\u306f" });
+  assert.deepEqual(unknown.actions, []);
+  assert.ok(unknown.context.unsupported.includes("no-supported-match"));
+  const result = extractActions({ handle: "d", text: "Deadline: 2026-02-29.\nVence el 31 de febrero de 2027." });
+  assert.deepEqual(result.deadlines.map(item => item.deadlineQualifier), ["ambiguous", "ambiguous"]);
+  const requests = extractActions({ handle: "e", text: "Por favor confirma ma\u00f1ana.\nPlease do not reply by Friday." });
+  assert.equal(requests.actions.length, 1);
+  assert.deepEqual(requests.deadlines.map(item => item.deadlineQualifier), ["ambiguous"]);
+  assert.equal(requests.context.resolvedLines, 1);
+});
+
+test("spring comparison uses the full 23-hour Chicago day and exact half-open boundaries", () => {
+  const result = compareWindows([
+    row("before", { receivedAt: "2026-03-07T05:59:59Z" }),
+    row("prior", { receivedAt: "2026-03-07T06:00:00Z" }),
+    row("first", { receivedAt: "2026-03-08T06:00:00Z" }),
+    row("last", { receivedAt: "2026-03-09T04:59:59Z", unread: false }),
+    row("after", { receivedAt: "2026-03-09T05:00:00Z" }),
+  ], { currentStart: "2026-03-08", days: 1, complete: true });
+  assert.deepEqual(result.current.daily, [{ date: "2026-03-08", total: 2, unread: 1 }]);
+  assert.equal(result.current.endExclusive, "2026-03-09");
+  assert.equal(result.prior.start, "2026-03-07");
+  assert.equal(result.prior.endExclusive, result.current.start);
+  assert.equal(result.prior.total, 1);
+  assert.equal(result.coverage.outsideWindows, 2);
+  assert.deepEqual(result.trend, { delta: 1, percentChange: 100 });
+  assert.doesNotMatch(JSON.stringify(result), /example\.invalid|Project status/);
+});
+
+test("fall comparison includes both repeated hours, deduplicates across windows and guards zero baseline", () => {
+  const result = compareWindows([
+    row("repeat", { receivedAt: "2026-10-31T20:00:00Z" }),
+    row("repeat", { receivedAt: "2026-11-01T05:00:00Z" }),
+    row("daylight", { receivedAt: "2026-11-01T01:30:00-05:00" }),
+    row("standard", { receivedAt: "2026-11-01T01:30:00-06:00" }),
+    row("late", { receivedAt: "2026-11-02T05:59:59Z" }),
+    row("after", { receivedAt: "2026-11-02T06:00:00Z" }),
+  ], { currentStart: "2026-11-01", days: 1, complete: true });
+  assert.equal(result.current.total, 4);
+  assert.equal(result.prior.total, 0);
+  assert.equal(result.coverage.duplicateHandles, 1);
+  assert.equal(result.coverage.outsideWindows, 1);
+  assert.deepEqual(result.prior.daily, [{ date: "2026-10-31", total: 0, unread: 0 }]);
+  assert.deepEqual(result.prior.missingDays, ["2026-10-31"]);
+  assert.deepEqual(result.trend, { delta: 4, percentChange: null });
+});
+
+test("partial coverage suppresses trends and never fills unobserved dates with zero", () => {
+  const result = compareWindows([row("seen")], { currentStart: "2026-03-08" });
+  assert.equal(result.trend, null);
+  assert.equal(result.complete, false);
+  assert.equal(result.prior.daily.length, 7);
+  assert.equal(result.current.daily.length, 7);
+  assert.equal(result.current.total, 1);
+  assert.equal(result.current.missingDays.length, 6);
+  assert.deepEqual(result.current.daily[1], { date: "2026-03-09", total: null, unread: null });
+  const leap = compareWindows([], { currentStart: "2024-03-01", days: 1, zone: "UTC", complete: true });
+  assert.equal(leap.prior.start, "2024-02-29");
+  assert.deepEqual(leap.trend, { delta: 0, percentChange: null });
+});
+
+test("comparisons reject invalid ranges, coverage flags and zones", () => {
+  for (const options of [{}, { currentStart: "2026-02-29" }, { currentStart: "2026-01-01", days: 32 },
+    { currentStart: "2026-01-01", days: 0 }, { currentStart: "2026-01-01", days: 1.5 },
+    { currentStart: "2026-01-01", complete: "false" }, { currentStart: "2026-01-01", zone: "Bad/Zone" }]) {
+    assert.throws(() => compareWindows([], options));
+  }
 });
 
 test("session metadata is opt-in, projected, copied, searchable and revocable", () => {

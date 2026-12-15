@@ -5,49 +5,65 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
-import { readCheckpoint, reconcileFile } from '../src/monitor.mjs';
+import { acknowledgeNotice, pollMonitor, readCheckpoint } from '../src/monitor.mjs';
 
-async function scan(file, restart) {
-  if (restart && (await readCheckpoint(file))?.highUid !== 3) {
+async function scan(file, stage) {
+  if (stage === 1 && (await readCheckpoint(file))?.highUid !== 3) {
     throw new Error('Expected the original complete baseline after restart');
   }
   const burst = Array.from({ length: 32 }, (_, i) => ({ uid: i + 4, read: i % 2 === 0 }));
   const inventory = [1, 2, 3, ...burst.map(row => row.uid)];
   async function tick(phase, uids, complete = true, generation = '1') {
     await wait(40);
-    const { notice } = await reconcileFile(file, () => {
+    const { notice, pending, replayed } = await pollMonitor(file, () => {
       if (!uids) throw new Error('Simulated connection loss');
-      return { scope: 'synthetic-inbox', generation, uids, complete, at: new Date().toISOString() };
+      return { scope: 'synthetic-inbox', generation, generationAfter: generation,
+        uids, complete, at: new Date().toISOString() };
     });
+    if (stage === 1) {
+      // Simulate stopping between atomic commit and first delivery.
+      if (!pending || replayed) throw new Error('Missing new durable count');
+      return;
+    }
+    if (phase === 'catch-up' && !replayed) throw new Error('Missing recovered notice');
+    const accepted = pending && once(parentPort, 'message');
     parentPort.postMessage({ phase, status: notice.status, newCount: notice.newCount,
       ...(phase === 'catch-up' && {
         fixtureRead: burst.filter(row => row.read).length,
         fixtureUnread: burst.filter(row => !row.read).length,
       }),
     });
+    if (pending) {
+      await accepted;
+      if (!await acknowledgeNotice(file, pending.key)) throw new Error('Acknowledgment failed');
+    }
   }
-  if (!restart) {
+  if (stage === 0) {
     await tick('baseline', [1, 2, 3]);
     await tick('gap', null);
     await tick('partial-burst', inventory.slice(-25), false);
     return;
   }
-  await tick('catch-up', inventory);
+  if (stage === 1) return tick('commit', inventory);
+  await tick('catch-up', null); // must replay before collecting again
   await tick('replay', [...inventory, 35, 35]);
   await tick('reset', [1, 2], true, '2');
   await tick('post-reset', [1, 2, 3], true, '2');
 }
 
 if (!isMainThread) {
-  await scan(workerData.file, workerData.restart);
+  await scan(workerData.file, workerData.stage);
 } else {
   const dir = await mkdtemp(join(tmpdir(), 'bridge-monitor-demo-'));
   const file = join(dir, 'checkpoint.json');
   try {
-    // Stop the first worker completely. Its successor receives no in-memory state.
-    for (const restart of [false, true]) {
-      const worker = new Worker(new URL(import.meta.url), { workerData: { file, restart } });
-      worker.on('message', event => process.stdout.write(JSON.stringify(event) + '\n'));
+    // Each worker exits completely. Its successor receives no in-memory state.
+    for (const stage of [0, 1, 2]) {
+      const worker = new Worker(new URL(import.meta.url), { workerData: { file, stage } });
+      worker.on('message', event => process.stdout.write(JSON.stringify(event) + '\n', error => {
+        if (error) throw error;
+        if (event.newCount > 0) worker.postMessage('accepted');
+      }));
       const [code] = await once(worker, 'exit');
       if (code !== 0) throw new Error('Synthetic monitor worker failed');
     }

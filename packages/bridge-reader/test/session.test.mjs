@@ -102,6 +102,7 @@ test('selected text stays within the scoped fixture, preserves unread flags and 
   const before = structuredClone(box.rows)
   const session = open(t, 'text', box)
   const rows = list(session, {limit:25}).rows
+  session.select([0,2,3,4].map(i=>rows[i].handle))
   const agenda = read(session, rows[0].handle)
   assert.equal(agenda.handle, rows[0].handle)
   assert.equal(agenda.text, before[0].text)
@@ -124,6 +125,7 @@ test('Unicode text is bounded at scalar boundaries and unsupported MIME never le
   ])
   const session = open(t, 'text', box)
   const rows = list(session).rows
+  session.select(rows.map(row=>row.handle))
   const selected = read(session, rows.find(row => row.subject === 'Update 1').handle)
   assert.equal(selected.text, '\u{1f4ec}'.repeat(8000))
   assert.ok(selected.text.isWellFormed())
@@ -138,6 +140,7 @@ test('one five-body budget covers both text and extract requests', t => {
   const session = open(t, 'lab', box)
   const rows = list(session, {limit:6}).rows
   assert.equal(rows.length, 6)
+  session.select(rows.slice(0,5).map(r=>r.handle))
   session.call('mail_extract', {handle:rows[0].handle})
   for (const row of rows.slice(1,5)) assert.equal(read(session, row.handle).text, 'Please confirm by Friday.')
   assert.throws(() => read(session, rows[5].handle))

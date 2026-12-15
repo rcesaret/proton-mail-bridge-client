@@ -114,14 +114,15 @@ export function createReviewQueue({ now = Date.now } = {}) {
     return time
   }
 
-  function propose(raw) {
+  function propose(raw, context = '') {
+    if (typeof context !== 'string') invalid()
     const action = snapshot(raw)
     const createdAt = clock()
     if (pending.size >= MAX_PENDING) invalid('QUEUE_FULL')
     if (action.kind === 'send' && sendHolds.has(sha(action))) invalid('SEND_HELD')
     const id = randomUUID()
     const tool = Object.freeze({ id, kind: action.kind, status: 'pending', expiresAt: createdAt + TTL_MS })
-    const digest = sha(['simulated-review/v1', id, createdAt, tool.expiresAt, action])
+    const digest = sha(['simulated-review/v2', id, createdAt, tool.expiresAt, context, action])
     const view = Object.freeze({ ...tool, createdAt, digest, action })
     pending.set(id, { view, reviewed: false })
     return tool

@@ -57,3 +57,63 @@ test("rejects ambiguous sample rows and duplicate handles without exposing data"
       error instanceof TypeError && !/Private|example\.org/.test(error.message));
   }
 });
+
+const catalog = Object.freeze({
+  labels: Object.freeze(["Review", "Followup", "Lab Updates"]),
+  folders: Object.freeze(["Archive", "Inbox", "Review"]),
+});
+
+test("shows positive and negative examples with condition-level evidence and sample limits", () => {
+  const rows = [
+    sample,
+    { ...sample, handle: "msg-2", from: "elsewhere@example.org" },
+    { ...sample, handle: "msg-3", subject: "Another topic" },
+  ];
+  const preview = proposeFilter(rule, rows, catalog);
+  assert.equal(preview.destinationChecked, true);
+  assert.deepEqual(preview.positives, ["msg-1"]);
+  assert.deepEqual(preview.counterexamples, ["msg-2", "msg-3"]);
+  assert.deepEqual(preview.examples, [
+    { handle: "msg-1", senderMatches: true, subjectMatches: true, matched: true },
+    { handle: "msg-2", senderMatches: false, subjectMatches: true, matched: false },
+    { handle: "msg-3", senderMatches: true, subjectMatches: false, matched: false },
+  ]);
+  assert.equal(preview.partial, true);
+  assert.deepEqual(preview.coverage, { scope: "selected-samples", examined: 3, complete: false });
+  assert.ok(preview.unsupported.includes("Sender authentication"));
+  assert.equal(preview.applied, false);
+  assert.equal(preview.sieve, proposeFilter(rule, rows).sieve);
+  assert.doesNotMatch(JSON.stringify(preview), /Another topic|elsewhere@example/);
+});
+
+test("missing samples or catalog cannot be mistaken for verified coverage", () => {
+  const result = proposeFilter(rule, []);
+  assert.equal(result.destinationChecked, false);
+  assert.equal(result.coverage.examined, 0);
+  assert.match(result.warnings.join(" "), /No positive example/);
+  assert.match(result.warnings.join(" "), /No counterexample/);
+  assert.equal(proposeFilter({ ...rule, label: "Followup" }, [sample], catalog).destinationChecked, true);
+});
+
+test("requires an exact unique label and rejects ambiguous destinations", () => {
+  assert.throws(() => proposeFilter({ ...rule, label: "Missing" }, [sample], catalog), /must exist/);
+  assert.throws(() => proposeFilter({ ...rule, label: "Review" }, [sample], catalog), /folder conflicts/);
+  assert.throws(() => proposeFilter({ ...rule, label: "followup" }, [sample], catalog), /different case/);
+  for (const collision of ["Lab Updates", "lab updates", "LAB UPDATES", " Lab Updates ", "\uFF2Cab Updates"]) {
+    assert.throws(() => proposeFilter(rule, [sample], { labels: [...catalog.labels, collision], folders: [] }), /Ambiguous/);
+    assert.throws(() => proposeFilter(rule, [sample], { labels: catalog.labels, folders: [collision] }), /folder conflicts/);
+  }
+});
+
+test("invalid catalogs and unsupported clauses refuse the full proposal", () => {
+  for (const invalid of [null, {}, [], { labels: ["Lab Updates"] }, { ...catalog, folders: "Inbox" },
+    { ...catalog, folders: [null] }, { ...catalog, labels: ["Lab Updates", ""] }, { ...catalog, folders: Array(2) }]) {
+    assert.throws(() => proposeFilter(rule, [sample], invalid), /catalog/);
+  }
+  for (const extra of [{ subjectRegex: ".*" }, { except: "spam" }, { action: "forward" },
+    { [Symbol("discard")]: true }]) {
+    assert.throws(() => proposeFilter({ ...rule, ...extra }, [sample], catalog), /Unsupported/);
+  }
+  const inherited = Object.assign(Object.create({ delete: true }), rule);
+  assert.throws(() => proposeFilter(inherited, [sample], catalog), /Unsupported/);
+});

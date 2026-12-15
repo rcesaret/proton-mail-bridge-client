@@ -1,104 +1,121 @@
-// Independent IMAP protocol contract. Exercises real loopback sockets against
-// the upstream fake Bridge. No production transport or live account is used.
-import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { once } from "node:events";
-import { existsSync } from "node:fs";
-import net from "node:net";
-import { join } from "node:path";
-import test from "node:test";
-import tls from "node:tls";
-import { createMessage, startFakeBridge } from "../../../test/helpers/fake-bridge.mjs";
+// Independent test client + loopback IMAP fixture. These are protocol proofs,
+// not a live Bridge connection, production ImapFlow transport or an MCP host.
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {fixture, message} from '../src/mailbox.mjs'
+import {createSession} from '../src/session.mjs'
+import {connectFixture} from './support/imap-client.mjs'
+import {startFixture, selectedText, otherPublicCert} from './support/imap-fixture.mjs'
 
-const host = "127.0.0.1";
-const login = 'LOGIN "fixture@example.invalid" "synthetic-only"';
+const metadata = 'UID FETCH 41:42 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)]<0.1024>)'
+const structure = 'UID FETCH 41 (UID BODYSTRUCTURE)'
+const auth = ['LOGIN [redacted]', 'EXAMINE "Review"']
+const unseen = 'UID SEARCH UNSEEN'
+const section = number => 'UID FETCH 41 (UID BODY.PEEK['+number+']<0.'+Buffer.byteLength(selectedText)+'>)'
 
-// Avoid the upstream helper's on-disk private key. Git for Windows includes
-// native OpenSSL as well as an MSYS executable that can require IPC privileges.
-function certificate() {
-  const native = join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "mingw64", "bin", "openssl.exe");
-  const openssl = process.platform === "win32" && existsSync(native) ? native : "openssl";
-  const pem = execFileSync(openssl, [
-    "req", "-config", "-", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "-",
-    "-days", "1", "-subj", "/CN=loopback.invalid", "-addext", "subjectAltName=IP:127.0.0.1",
-  ], { input: "[req]\ndistinguished_name=dn\n[dn]\n", encoding: "utf8", stdio: ["pipe", "pipe", "ignore"] });
-  const split = pem.indexOf("-----BEGIN CERTIFICATE-----");
-  assert.ok(split > 0, "OpenSSL must return the synthetic key and certificate in memory");
-  return { key: pem.slice(0, split), cert: pem.slice(split) };
-}
+for (const mode of ['starttls','implicit']) {
+  test('wire '+mode+': bounded metadata, folded RFC 2047, one authorized inline MIME part',async t=>{
+    const first = mode==='implicit'
+    const server=await startFixture(t,{mode,variant:first?'first':'mixed'})
+    const {state}=server
+    const flags=[...state.flags]
+    const client=await connectFixture(t,server,{mode})
+    assert.deepEqual(state.peers,['127.0.0.1'])
+    assert.equal(state.logins,1)
+    assert.equal(await client.unread(),'* SEARCH 41')
+    const rows=await client.headers()
+    const prefix=[...(first?[]:['STARTTLS']),...auth,unseen,metadata]
+    assert.deepEqual(state.commands,prefix)
+    assert.deepEqual(rows[0],{uid:41,from:'jose@example.org',subject:'Agenda de México',
+      receivedAt:'2026-01-16T18:00:00.000Z',size:server.size,unread:true})
+    assert.equal(rows[1].unread,false)
+    assert.doesNotMatch(JSON.stringify(rows),/CANARY|mañana/)
 
-// Deliberately limited to these fixed test responses. The fake server emits
-// FETCH literals in multiple writes, so never assume one packet per response.
-async function response(socket, end) {
-  let text = "";
-  while (!end.test(text)) {
-    const [chunk] = await once(socket, "data", { signal: AbortSignal.timeout(3000) });
-    text += chunk.toString("latin1");
-    assert.ok(text.length < 16384, "unexpectedly large fixture response");
+    // Replay the received projection through the real synchronous lab session.
+    // Mirror its authorized peek to the independent async test client. A denied
+    // or replayed request must not reach the test adapter at all.
+    const box=fixture(rows.map(row=>message(row.uid,{...row,text:row.uid===41?selectedText:'UNSELECTED_CANARY'})))
+    const localPeek=box.peek
+    const calls=[]
+    box.peek=uid=>{
+      calls.push(client.peek(uid))
+      return localPeek(uid)
+    }
+    const session=createSession({box,profile:'text'})
+    t.after(()=>session.close())
+    const summary=session.call('mail_count')
+    assert.deepEqual([summary.total,summary.unread],[2,1])
+    const {rows:matches}=session.call('mail_list',{from:'jose@example.org',subjectContains:'Me\u0301xico'})
+    assert.equal(matches.length,1)
+    const handle=matches[0].handle
+    const read=()=>session.call('mail_read_text',{handle})
+    assert.throws(read)
+    assert.equal(calls.length,0)
+    assert.deepEqual(state.commands,prefix)
+    session.select([handle])
+    const projected=read()
+    const selected=await calls[0]
+    assert.deepEqual(projected,{untrusted:true,handle,...selected})
+    assert.equal(selected.text,selectedText)
+    assert.doesNotMatch(JSON.stringify([matches,selected,state.commands]),/CANARY|synthetic-only|fixture@/)
+    assert.throws(read)
+    assert.equal(calls.length,1)
+    assert.equal(await client.unread(),'* SEARCH 41')
+    await client.close()
+    // The fixture is a bounded grammar and does not implement all IMAP side
+    // effects. Assert exact commands independently of the unchanged flags.
+    assert.deepEqual(state.commands,[...prefix,structure,section(first?1:2),unseen,'LOGOUT'])
+    assert.deepEqual(state.flags,flags)
+  })
+
+  for (const reason of ['wrong trust','changed leaf','wrong identity','past validity']) {
+    test('wire '+mode+': '+reason+' blocks authentication',async t=>{
+      const server=await startFixture(t,{mode,wrongName:reason==='wrong identity'})
+      const options={mode}
+      let failure
+      if(reason==='wrong trust'){
+        options.ca=otherPublicCert()
+        failure={code:'DEPTH_ZERO_SELF_SIGNED_CERT'}
+      }else if(reason==='changed leaf'){
+        // Even a trusted replacement must fail independently of the CA.
+        options.pin=otherPublicCert()
+        failure=/Changed leaf certificate/
+      }else if(reason==='wrong identity'){
+        failure={code:'ERR_TLS_CERT_ALTNAME_INVALID'}
+      }else{
+        // Exercise the validity check at a simulated time after this leaf expires.
+        options.now=()=>Date.now()+3*86400_000
+        failure=/Outside validity interval/
+      }
+      await assert.rejects(connectFixture(t,server,options),failure)
+      assert.equal(server.state.authAttempts,0)
+      assert.deepEqual(server.state.commands,mode==='implicit'?[]:['STARTTLS'])
+    })
   }
-  return text;
 }
 
-async function command(socket, tag, line) {
-  const result = response(socket, new RegExp("(?:^|\\r\\n)" + tag + " (?:OK|NO|BAD) [^\\r\\n]*\\r\\n$"));
-  socket.write(tag + " " + line + "\r\n");
-  const text = await result;
-  assert.match(text, new RegExp("(?:^|\\r\\n)" + tag + " OK "));
-  return text;
+for(const mode of ['missing','refused']){
+  test('wire: STARTTLS '+mode+' never falls back to plaintext',async t=>{
+    const server=await startFixture(t,{mode})
+    await assert.rejects(connectFixture(t,server),mode==='missing'?/STARTTLS unavailable/:/Command refused/)
+    assert.equal(server.state.authAttempts,0)
+    assert.deepEqual(server.state.commands,mode==='missing'?[]:['STARTTLS'])
+  })
 }
 
-async function fixture(t, trustServer) {
-  const server = certificate();
-  const ca = trustServer ? server.cert : certificate().cert;
-  const messages = [
-    createMessage(41, { body: "Synthetic unread message\r\n", flags: ["\\Flagged"] }),
-    createMessage(73, { body: "Unselected decoy\r\n", flags: ["\\Seen"] }),
-  ];
-  const bridge = await startFakeBridge({
-    accounts: { "fixture@example.invalid": "synthetic-only" },
-    mode: "starttls", certificate: server,
-    folders: { INBOX: { uidValidity: 101, messages } },
-  });
-  t.after(() => bridge.close());
-  const plain = net.connect({ host, port: bridge.port });
-  t.after(() => { plain.destroy(); });
-  assert.match(await response(plain, /\r\n$/), /^\* OK .* STARTTLS\]/);
-  await command(plain, "a", "STARTTLS");
-  const secure = tls.connect({ socket: plain, host, ca, rejectUnauthorized: true, minVersion: "TLSv1.2" });
-  t.after(() => { secure.destroy(); });
-  return { bridge, secure, messages };
+for(const [variant,omitted] of Object.entries({
+  html:'no-unique-inline-plain-part',attachment:'no-unique-inline-plain-part',
+  ambiguous:'no-unique-inline-plain-part',nested:'unsupported-structure',
+  unsupported:'unsupported-encoding',oversized:'size-limit',malformed:'unsupported-structure',
+  invalidUtf8:'invalid-text',
+})){
+  test('wire: '+variant+' returns an omission without fallback',async t=>{
+    const server=await startFixture(t,{variant})
+    const client=await connectFixture(t,server)
+    await assert.rejects(client.peek(42),/Outside synthetic selection/)
+    assert.deepEqual(await client.peek(41),{omitted,openInProton:true})
+    await client.close()
+    const payload=variant==='invalidUtf8'?['UID FETCH 41 (UID BODY.PEEK[1]<0.2>)']:[]
+    assert.deepEqual(server.state.commands,['STARTTLS',...auth,structure,...payload,'LOGOUT'])
+  })
 }
-
-test("independent IMAP contract: STARTTLS, EXAMINE and UID PEEK preserve flags", async (t) => {
-  const { bridge, secure, messages } = await fixture(t, true);
-  await once(secure, "secureConnect", { signal: AbortSignal.timeout(3000) });
-  assert.equal(secure.authorized, true);
-  const before = structuredClone(bridge.folders);
-  await command(secure, "b", login);
-  assert.equal(bridge.state.logins, 1);
-  const examined = await command(secure, "c", "EXAMINE INBOX");
-  assert.match(examined, /\[UIDVALIDITY 101\]/);
-  assert.match(examined, /c OK \[READ-ONLY\]/);
-  assert.match(await command(secure, "d", "UID SEARCH UNSEEN"), /^\* SEARCH 41\r\n/);
-  const fetch = await command(secure, "e", "UID FETCH 41 (UID FLAGS BODY.PEEK[])");
-  assert.ok(fetch.includes("UID 41 FLAGS (\\Flagged) BODY[] {" + messages[0].source.length + "}\r\n"));
-  assert.ok(fetch.includes(messages[0].source.toString("latin1")));
-  assert.doesNotMatch(fetch, /Unselected decoy/);
-  assert.match(await command(secure, "f", "UID SEARCH UNSEEN"), /^\* SEARCH 41\r\n/);
-  await command(secure, "g", "LOGOUT");
-  // The fixture does not simulate a Seen side effect for plain BODY[].
-  // Check the exact verbs and PEEK spelling as well as the final mailbox.
-  assert.deepEqual(bridge.state.commands, [
-    "STARTTLS", login, "EXAMINE INBOX", "UID SEARCH UNSEEN",
-    "UID FETCH 41 (UID FLAGS BODY.PEEK[])", "UID SEARCH UNSEEN", "LOGOUT",
-  ]);
-  assert.deepEqual(structuredClone(bridge.folders), before);
-});
-
-test("independent IMAP contract: an unrelated CA fails before LOGIN", async (t) => {
-  const { bridge, secure } = await fixture(t, false);
-  await assert.rejects(once(secure, "secureConnect", { signal: AbortSignal.timeout(3000) }),
-    { code: "DEPTH_ZERO_SELF_SIGNED_CERT" });
-  assert.equal(bridge.state.logins, 0);
-  assert.deepEqual(bridge.state.commands, ["STARTTLS"]);
-});

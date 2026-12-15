@@ -39,16 +39,6 @@ export function fixture(rows = samples()) {
       if (!box.up || !box.generation) throw new Error('Unavailable')
       return rows.filter(row => row.account === SCOPE.account && row.folder === SCOPE.folder)
     },
-    headers(max) {
-      box.trace.push('headers')
-      const selected = box.selected()
-      const page = selected.slice(0, max)
-      return {
-        complete:box.complete && selected.length <= max,
-        rows:page.map(({uid,from,subject,receivedAt,unread,size}) =>
-          ({uid,from,subject,receivedAt,unread,size})),
-      }
-    },
     resolve(uid) {
       const matches = box.selected().filter(row => row.uid === uid)
       if (matches.length !== 1) throw new Error('Stale handle')
