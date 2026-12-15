@@ -20,10 +20,18 @@ class ScriptedIMAP(imaplib.IMAP4):
         super().__init__()
 
     def open(self, *args):
-        self.file = io.BytesIO(b"* PREAUTH fixture\r\n")
+        self.fixture = io.BytesIO(b"* PREAUTH fixture\r\n")
+
+    # Exercise imaplib's transport API without relying on its internal file
+    # attribute, which is read-only on newer Python versions.
+    def readline(self):
+        return self.fixture.readline()
+
+    def read(self, size):
+        return self.fixture.read(size)
 
     def shutdown(self):
-        self.file.close()
+        self.fixture.close()
 
     def send(self, raw):
         if self.pending:
@@ -31,7 +39,7 @@ class ScriptedIMAP(imaplib.IMAP4):
             if raw == expected:
                 self.pending = (b"\r\n", response) if raw != b"\r\n" else None
                 if not self.pending:
-                    self.file = io.BytesIO(response)
+                    self.fixture = io.BytesIO(response)
                 return
             raise AssertionError("Unexpected literal")
         tag, command = raw[:-2].split(b" ", 1)
@@ -53,7 +61,7 @@ class ScriptedIMAP(imaplib.IMAP4):
         if literal is not None:
             self.pending = literal, response
             response = b"+ continue\r\n"
-        self.file = io.BytesIO(response)
+        self.fixture = io.BytesIO(response)
 
 
 ID = {"folder": "INBOX", "uidValidity": 101, "uid": 45}
