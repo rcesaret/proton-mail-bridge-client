@@ -1,8 +1,8 @@
-# Validation record for the offline mail prototype
+# Bridge reader validation record
 
 **Baseline** · upstream `c081b3d166732bbad9714f98b0e704cd6b770ddc` · isolated Node 24.22.1 · Windows · no runtime package dependencies
 
-**0.2.0 result** · 219 automated tests passed, 0 failed, 0 skipped. The optional MCP SDK exercise also passed. Run the [commands in the README](README.md) from this package. Mail data and mailbox effects are simulated. The host observations below come from installed clients.
+**0.2.0 result** · 255 automated tests passed on Windows, 0 failed, 0 skipped. The optional MCP SDK exercise also passed. Run the [commands in the README](README.md) from this package. Mail data and mailbox effects are simulated. The host observations below come from installed clients.
 
 ## Corrections and evaluation limits
 
@@ -48,6 +48,12 @@ The earlier [agent evaluation revision](https://github.com/rcesaret/proton-mail-
 [Read-only connection tests](test/bridge-connection.test.mjs) add 44 cases using disposable certificates, fake credentials and a loopback fixture. They exercise TLS and STARTTLS, refusal before credential retrieval, read-only mailbox selection, bounded and zero-width UID checks, response validation, rechecks and logout. The adapter rejects unsupported protocol forms, including many legitimate mailbox names. A complete UID range says nothing about how far a Bridge has synchronized. No live baseline, mail body, message flag change, SMTP submission or certificate enrollment is part of this check.
 
 [Three monitor integration cases](test/bridge-monitor.test.mjs) connect a fixture-only collector to the checkpoint code. They cover restart at the 250-position boundary, frozen coverage, replay and acknowledgment, a zero-width interval, conflicting observations and a deferred initial baseline. Synchronization readiness is an independent simulated input. A real collector needs separate evidence that the initial import has ended, because historical mail can receive new UIDs.
+
+### Optional Windows owner check
+
+[28 aggregate cases](test/counts.test.mjs) exercise STATUS, EXAMINE, UNSELECT and a second STATUS. They reject scope drift, invalid counts, changed UID generation or ceiling, unstable totals, missing authenticated capabilities, unhandled server responses and incomplete logout. The [Gluon capability test](https://github.com/ProtonMail/gluon/blob/7e800978ab4a9942829eb6116e33ea0278c03e91/tests/capability_test.go) shows why the worker checks UNSELECT after login. The [STATUS handler](https://github.com/ProtonMail/gluon/blob/7e800978ab4a9942829eb6116e33ea0278c03e91/internal/session/handle_status.go) returns an unread count. The [EXAMINE handler](https://github.com/ProtonMail/gluon/blob/7e800978ab4a9942829eb6116e33ea0278c03e91/internal/session/handle_examine.go) uses UNSEEN for a sequence number.
+
+[Owner tests](test/owner-counts.test.mjs) verify the worker and adapter hashes, positive and negative disposable TLS paths, the exact command sequence, minimal output and cancellation. A [Windows-only test](test/support/owner-guard.ps1) uses simulated socket and process records to check owner, signer, image and changes during verification. The other tests run on both platforms. The tests supply no evidence of live account access, accepted credentials, real-mail accuracy or isolation from software already running as the owner. An actual run needs an interactive Windows console and a comparison with Proton Mail. No user observations or private material belong in this repository.
 
 ### Claude host evidence and budget accounting
 
@@ -95,4 +101,4 @@ At 250 records the reduced count projection used about 51% fewer bytes. A repeat
 3. Only after separate authorization, compare a selected folder with Proton and verify unread state. Deliberately approve individual text disclosure. Keep server credentials outside the model, command history, client JSON and synchronized directories.
 4. Test monitoring and retained state with an explicit retention policy. Keep filters manual. Approve organization, new drafts and sending separately. Any uncertain real delivery would need reconciliation before another attempt.
 
-The lab provides no public listener, real IMAP or SMTP configuration, persistent daemon, client installation or disclosure of user mail.
+The synthetic server has no live mailbox connection. The separate owner check makes a one-time IMAP connection. Neither component provides an SMTP configuration, public listener or background daemon.

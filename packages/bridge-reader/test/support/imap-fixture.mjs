@@ -95,6 +95,9 @@ export async function startFixture(t, { mode='starttls', variant='mixed', wrongN
   })
   function onReady(socket) {
     let authenticated = false, examined = false, buffer = ''
+    let unselected=false
+    const counts=inspection?.countsOnly
+    const mailbox=counts ? inspection.mailbox ?? 'Review' : 'Review'
     const fold = text => inspection?.lowercase
       ? text.replace(/^(\*|[A-Z]\d+) (.*)$/,(_,tag,rest)=>tag+' '+rest.toLowerCase())
       : text
@@ -135,20 +138,39 @@ export async function startFixture(t, { mode='starttls', variant='mixed', wrongN
         line('* CAPABILITY IMAP4rev1 AUTH=PLAIN')
         return line(tag+' OK done')
       }
+      if (counts && request==='CAPABILITY' && authenticated) {
+        if (inspection.authenticatedCapability) return inspection.authenticatedCapability({tag,line})
+        line('* CAPABILITY IMAP4rev1 UNSELECT')
+        return line(tag+' OK done')
+      }
       if (auth && !authenticated && request === 'LOGIN "fixture@example.invalid" "synthetic-only"') {
         state.logins++
         authenticated = true
+        if (counts) return line(tag+' OK [CAPABILITY IMAP4rev1 UNSELECT] Logged in')
       } else if (!authenticated) return deny()
-      else if (request === 'EXAMINE "Review"') {
-        if (inspection) {
+      else if (counts && !examined && request === 'STATUS "'+mailbox+'" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY)') {
+        if (inspection.status) return inspection.status({tag,line,recheck:unselected})
+        line('* STATUS "'+mailbox+'" (MESSAGES 2 UNSEEN 1 UIDNEXT 43 UIDVALIDITY 100)')
+        return line(tag+' OK STATUS')
+      } else if (request === 'EXAMINE "'+mailbox+'"') {
+        if (inspection?.examine) {
           const recheck=examined
           examined=true
           return inspection.examine({tag,recheck,line})
         }
         examined = true
         line('* 2 EXISTS')
+        if (counts) line('* OK [UIDNEXT 43]')
         line('* OK [UIDVALIDITY 100] stable')
         return line(tag + ' OK [READ-ONLY] examined')
+      } else if (counts && examined && request==='UNSELECT') {
+        examined=false
+        unselected=true
+        if (inspection.unselect) return inspection.unselect({tag,line})
+        return line(tag+' OK UNSELECT')
+      } else if ((examined || unselected) && request === 'LOGOUT') {
+        for(let i=0;i<(inspection?.byes??1);i++) line('* BYE')
+        return socket.end(fold(tag + ' OK bye') + CRLF)
       } else if (!examined) return deny()
       else if (inspection && request.startsWith('UID SEARCH UID ')) {
         return inspection.search({tag,request,line})
@@ -164,9 +186,6 @@ export async function startFixture(t, { mode='starttls', variant='mixed', wrongN
         }
       } else if (request === 'UID FETCH 41 (UID BODYSTRUCTURE)') {
         line('* 1 FETCH (UID 41 BODYSTRUCTURE ' + mail.structure + ')')
-      } else if (request === 'LOGOUT') {
-        for(let i=0;i<(inspection?.byes??1);i++) line('* BYE')
-        return socket.end(fold(tag + ' OK bye') + CRLF)
       } else {
         const section = /^UID FETCH 41 \(UID BODY\.PEEK\[(\d+)\]<0\.(\d+)>\)$/.exec(request)
         if (!section) return deny()

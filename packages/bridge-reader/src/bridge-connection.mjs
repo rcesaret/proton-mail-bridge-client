@@ -32,14 +32,15 @@ function interval(value) {
 }
 
 function configuration(options) {
-  const { port,mode,ca,pin,mailbox,credentials,timeoutMs=5000,range,planRange } =
-    record(options,['port','mode','ca','pin','mailbox','credentials','timeoutMs','range','planRange'])
+  const { port,mode,ca,pin,mailbox,credentials,timeoutMs=5000,range,planRange,countsOnly=false } =
+    record(options,['port','mode','ca','pin','mailbox','credentials','timeoutMs','range','planRange','countsOnly'])
   check(bounded(port,1,65535) && (mode === 'implicit' || mode === 'starttls'))
   check(typeof credentials === 'function' && bounded(timeoutMs,1,30000))
+  check(typeof countsOnly==='boolean' && (!countsOnly || (range===undefined && planRange===undefined)))
   // A literal ASCII mailbox, not a pattern or modified UTF-7 name.
   check(validString(mailbox,128) && mailbox.split('/').every(part =>
     /^[A-Za-z0-9][A-Za-z0-9._ -]*$/.test(part) && part.trim() === part))
-  const request = {port,mode,mailbox,credentials,timeoutMs,ca:certificate(ca).toString(),pin:certificate(pin).raw}
+  const request = {port,mode,mailbox,credentials,timeoutMs,countsOnly,ca:certificate(ca).toString(),pin:certificate(pin).raw}
   if (range !== undefined) request.range = interval(range)
   if (planRange !== undefined) {
     check(range === undefined && typeof planRange === 'function')
@@ -101,6 +102,26 @@ function selection({lines,done}) {
   return result
 }
 
+// The UNSEEN response code to EXAMINE denotes the first unread sequence
+// number. Only STATUS UNSEEN supplies an aggregate unread count.
+function mailboxCounts({lines,done},mailbox) {
+  check(lines.length===1 && !/^[A-Z]\d+ OK +\[/i.test(done))
+  const match=/^\* STATUS "([^"]+)" \(([^()]+)\)$/i.exec(lines[0])
+  check(match && (match[1]===mailbox || (mailbox.toUpperCase()==='INBOX' && match[1].toUpperCase()==='INBOX')))
+  const tokens=match[2].toUpperCase().split(' ')
+  check(tokens.length===8)
+  const fields=new Map()
+  for (let i=0;i<tokens.length;i+=2) {
+    const key=tokens[i],value=tokens[i+1]
+    check(!fields.has(key) && /^(0|[1-9]\d{0,9})$/.test(value) && Number(value)<=maxUid)
+    fields.set(key,Number(value))
+  }
+  const exists=fields.get('MESSAGES'),unread=fields.get('UNSEEN')
+  const uidNext=fields.get('UIDNEXT'),generation=fields.get('UIDVALIDITY')
+  check(bounded(unread,0,exists) && bounded(exists,0,uidNext-1) && bounded(generation,1,maxUid))
+  return {exists,unread,uidNext,generation:String(generation)}
+}
+
 function inventory({lines,done}, range, status) {
   // Gluon can flag a pending expunge in a successful tagged SEARCH response.
   // Never advance a checkpoint on a result with an unhandled response code.
@@ -122,6 +143,8 @@ function inventory({lines,done}, range, status) {
  * the left and closed on the right. Instead of a fixed range, the owner may
  * supply planRange(generation, upperUid) to return {afterUid,throughUid}
  * inside this connection. UIDNEXT minus one is an upper bound, not a count.
+ * With countsOnly, two matching STATUS results must bracket a read-only
+ * selection. Only aggregate counts and read-only/sync status are returned.
  * Status by itself certifies no UID inventory or upstream synchronization.
  * Unsupported servers and uncertain outcomes fail closed without raw errors.
  */
@@ -173,11 +196,11 @@ export async function inspectBridge(options) {
       const peer=socket.getPeerX509Certificate()
       check(socket.authorized && peer?.checkIP(host)===host && peer.raw.equals(config.pin))
       if (config.mode==='implicit') await greeting()
-      // Discard any pre-upgrade capabilities. This adapter only supports
-      // LOGIN over a verified channel to a server speaking IMAP4rev1.
+      // Discard any pre-upgrade capabilities. Only the counts-only path
+      // also accepts an IMAP4rev2-only server.
       stage='CAPABILITY'
       const secure=await capabilities()
-      check(secure.has('IMAP4REV1') && !secure.has('LOGINDISABLED'))
+      check((secure.has('IMAP4REV1') || (config.countsOnly && secure.has('IMAP4REV2'))) && !secure.has('LOGINDISABLED'))
       current()
       stage='CREDENTIALS'
       const obtain=config.credentials
@@ -187,10 +210,33 @@ export async function inspectBridge(options) {
       stage='LOGIN'
       const login=await command('LOGIN '+quote(credentials.username)+' '+quote(credentials.password))
       check(login.lines.every(line=>/^\* CAPABILITY /i.test(line)))
+      const counts=async()=>mailboxCounts(await command('STATUS '+quote(config.mailbox)+
+        ' (MESSAGES UNSEEN UIDNEXT UIDVALIDITY)'),config.mailbox)
+      let first
+      if (config.countsOnly) {
+        // Gluon advertises UNSELECT after authentication. Never substitute CLOSE.
+        stage='CAPABILITY'
+        const authenticated=await capabilities()
+        check(authenticated.has('IMAP4REV2') || (authenticated.has('IMAP4REV1') && authenticated.has('UNSELECT')))
+        stage='STATUS'
+        first=await counts()
+      }
       stage='EXAMINE'
       const examine=async()=>selection(await command('EXAMINE '+quote(config.mailbox)))
       const before=await examine()
-      const result={...before,readOnly:true,upstreamSync:'unknown'}
+      let observed=before
+      if (config.countsOnly) {
+        check(first.generation===before.generation && first.uidNext===before.uidNext && first.exists===before.exists)
+        stage='UNSELECT'
+        const unselected=await command('UNSELECT')
+        check(!unselected.lines.length && !/^[A-Z]\d+ OK +\[/i.test(unselected.done))
+        stage='RECHECK'
+        const last=await counts()
+        check(last.generation===first.generation && last.uidNext===first.uidNext &&
+          last.exists===first.exists && last.unread===first.unread)
+        observed={exists:first.exists,unread:first.unread}
+      }
+      const result={...observed,readOnly:true,upstreamSync:'unknown'}
       if (config.range || config.planRange) {
         stage='INVENTORY'
         check(before.uidNext!==null)

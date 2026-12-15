@@ -1,6 +1,6 @@
-# Bridge reader · offline agent prototype
+# Bridge reader · synthetic agent lab and optional Windows count check
 
-This subdirectory adds a synthetic-mail MCP server and independent tests to [googlarz/proton-mail-bridge-client](https://github.com/googlarz/proton-mail-bridge-client/tree/c081b3d166732bbad9714f98b0e704cd6b770ddc). The fork keeps the upstream application intact. **The commands here never open a personal mailbox or send email.** The application at the repository root has different capabilities and defaults. Run the commands from this directory. Do not add credentials.
+This subdirectory adds a synthetic-mail MCP server and independent tests to [googlarz/proton-mail-bridge-client](https://github.com/googlarz/proton-mail-bridge-client/tree/c081b3d166732bbad9714f98b0e704cd6b770ddc). The fork keeps the upstream application intact. **The MCP server and demos use invented mail. Only the separate [Windows count check](#windows-count-check) below can log into a real mailbox.** The application at the repository root has different capabilities and defaults. Run the commands from this directory. Keep credentials out of the checkout, shell commands, chat and client configuration.
 
 ## Version 0.2.0
 
@@ -153,8 +153,37 @@ The durable monitor requires `pollMonitor(file, collect, {scope})` and `acknowle
 
 The simulated delivery ledger uses schema v2. It rejects incompatible state in place. Never delete a ledger to make a retry work. Fresh review is necessary after a verified refusal. Busy, stale and capacity outcomes are distinguished from uncertain acceptance. The owner-only simulation can reconcile an exact unknown batch with independent confirmation. Partial or unresolved recipients remain held. No MCP operation performs reconciliation. The temporary demo has no production durability guarantee. See [delivery tests](test/delivery.test.mjs).
 
+## Windows count check
+
+The optional [operator script](scripts/Check-Bridge.ps1) checks one folder on a local Windows installation. Run it yourself in a private, normal 64-bit PowerShell console with a trusted checkout, no transcript and no screen sharing. This test supports signed Proton Mail Bridge in its default Program Files location, IPv4 loopback on IMAP port 1143 with STARTTLS, and the signed OpenAI Windows Codex Node runtime (24 or later) in the user profile. There is no need to export the Bridge private key, install system trust, run as administrator or change the script execution policy.
+
+From this package, use the first command for an optional no-login preflight. The second repeats verification before offering a one-time login.
+
+```powershell
+powershell.exe -NoProfile -File .\scripts\Check-Bridge.ps1 -CheckOnly
+powershell.exe -NoProfile -File .\scripts\Check-Bridge.ps1
+```
+
+1. In Proton Mail, choose one small, non-sensitive folder with a known message count and unread count. Conversation totals can differ. In Bridge, check the account, IMAP endpoint and security mode.
+2. Wait for the verified-process message. Enter the literal IMAP mailbox name. For example, a custom folder named Trial uses `Folders/Trial`, a label uses `Labels/Trial` and the inbox uses `INBOX`. Choose only a folder you intend to check. A blank entry cancels. Names are limited to the adapter's ASCII subset.
+3. Use only the username and **Bridge-generated mailbox password** from [Bridge](https://proton.me/support/imap-smtp-and-pop3-setup) in the masked prompts. Keep your Proton account password private. Entering the two fields authorizes one login. No automatic retry or persistent enrollment occurs.
+4. Compare both local totals with Proton Mail. Report only `MATCH`, `MISMATCH` or the `STOP` code. Never share a screenshot, mailbox name, password or certificate. A mismatch calls for checking account, folder, conversation grouping and concurrent arrivals before relying on the result.
+
+The [private worker](scripts/owner-counts.mjs) takes a candidate self-signed public certificate on a credential-free connection. PowerShell checks both ends of that exact connection, the installed server image and its Proton AG signature, then rechecks process ownership. Only then does the worker accept an in-memory pin. A second connection verifies the chain, validity, loopback IP and exact pinned certificate before LOGIN. Each run repeats Windows verification. No permanent certificate trust or cross-run pin is created. The launcher checks the two module hashes, normalizing CRLF to LF. Update those hashes only after reviewing a changed build.
+
+Credentials travel by a private stdin pipe to a short-lived process with a minimal environment. The worker has no message-fetch path in this mode. It checks authenticated capabilities and obtains two matching STATUS observations around EXAMINE and UNSELECT. It requires READ-ONLY and successful LOGOUT. It prints only total and unread counts or a fixed failure stage. Counts do not prove completeness of upstream sync or equality of individual flags. The helper creates no mailbox files and forwards no results to a model. It cannot protect against a compromised local account, other privileged processes, clipboard history or a modified launcher. Keep it outside agent sessions.
+
+| Stop stage | What to check |
+|---|---|
+| LOCAL_CONSOLE, RUNTIME, SOURCE | Use the specified console, signed runtime and matching reviewed checkout. |
+| PROBE, SOCKET, IMAGE, PUBLISHER, CHANGED, OWNER | Check Bridge is running with the documented settings. If the process or connection cannot be verified, stop. |
+| INPUT, CONFIG, CREDENTIALS | Verify the supported mailbox spelling and Bridge fields locally. |
+| CONNECT, STARTTLS, TLS, CAPABILITY | Confirm service identity, encryption and protocol compatibility before any fresh attempt. |
+| LOGIN | Check the selected Bridge account and its generated mailbox password locally. |
+| STATUS, EXAMINE, UNSELECT, RECHECK, LOGOUT, TIMEOUT, CHECK | No verified observation. Check exact folder path, changes during the check and server compatibility. |
+
 ## Test boundary and rollback
 
-The MCP session uses [an in-memory mailbox](src/mailbox.mjs). [The wire tests](test/wire.test.mjs) use a narrow, fixture-only adapter for disposable IMAP traffic. They check STARTTLS and implicit TLS, bounded headers, a selected inline MIME section and unchanged flags. A separate [inspection module](src/bridge-connection.mjs) is exercised only against disposable loopback servers. It verifies the certificate chain, IP address, pinned leaf and encrypted capabilities before requesting credentials from its caller. It checks read-only mailbox status, optionally inventories a finite interval of at most 250 UID positions, then logs out. The owner may supply a fixed interval or a planner receiving the observed generation and UID ceiling. The [monitor fixture](test/bridge-monitor.test.mjs) uses one login per poll and retains the last good checkpoint on uncertain results. The interval limits the response size. A Bridge search may still scan the folder. It exposes no CLI or MCP tool, has no credential provider and is never loaded by the sample server. A live account, the actual Bridge certificate and secret isolation remain unverified. See [the test record](VALIDATION.md).
+The MCP session uses [an in-memory mailbox](src/mailbox.mjs). [The wire tests](test/wire.test.mjs) use a narrow, fixture-only adapter for disposable IMAP traffic. They check STARTTLS and implicit TLS, bounded headers, a selected inline MIME section and unchanged flags. The [inspection module](src/bridge-connection.mjs) supports the separate Windows check and disposable loopback tests. It verifies the certificate chain, IP address, pinned leaf and encrypted capabilities before requesting credentials from its caller. It checks read-only mailbox status, optionally inventories a finite interval of at most 250 UID positions, then logs out. The owner may supply a fixed interval or a planner receiving the observed generation and UID ceiling. The [monitor fixture](test/bridge-monitor.test.mjs) uses one login per poll and retains the last good checkpoint on uncertain results. The interval limits the response size. A Bridge search may still scan the folder. The sample server never imports the inspector. Only the operator command supports live counts. The automated tests use disposable credentials and cannot establish trust for a real installation. See [the test record](VALIDATION.md).
 
 Stop the process to discard the sample and any pending actions. No application registration, global package installation or background service is required. If you added a host configuration, remove only the sample entry. The root project remains subject to its own setup and [MIT license](../../LICENSE).
