@@ -42,6 +42,18 @@ node scripts/setup-project.mjs (Join-Path $HOME 'Proton-Reader')
 
 A project configuration limits where this sample is discovered. Other tools, host history, model processing and local access remain subject to the host's own settings. Do not expose private mail. Recreate the project at a new path if the repository or Node installation moves.
 
+### Optional Codex host diagnostic
+
+To check discovery independently of sign-in and of the user profile, pass the absolute path to a trusted native Codex executable. In PowerShell verify that the resolved path belongs to the intended installation.
+
+```powershell
+$codex = (Get-Command codex.exe -CommandType Application).Source
+$codex
+node scripts/codex-check.mjs $codex
+```
+
+The [diagnostic](scripts/codex-check.mjs) creates a disposable home and a new synthetic project. It trusts just that project inside the disposable home, then starts a read-only ephemeral thread through [Codex app-server](https://developers.openai.com/codex/app-server). It checks server identity, tool discovery, counts, pagination and recovery after an invalid date. It starts no model turn. A successful check with a failure in your normal session points to differences in the working directory, project trust, profile or permissions. Check those before changing sign-in or global settings.
+
 ## Capability matrix
 
 All ten capabilities have **P0 priority**. The right column describes remaining prerequisites for use with real mail.
