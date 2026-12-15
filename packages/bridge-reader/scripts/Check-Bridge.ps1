@@ -1,7 +1,7 @@
 # Windows PowerShell 5.1 or newer. Run directly in your own local console.
 # The trust check and the login run on separate connections.
 [CmdletBinding()]
-param([switch]$CheckOnly, [switch]$AgentSession)
+param([switch]$CheckOnly, [switch]$AgentSession, [switch]$Persistent)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -95,6 +95,10 @@ function Write-BridgeRequest([string]$Value) {
 }
 
 try {
+    if ($Persistent) {
+        if ($AgentSession) { throw 'Choose one enrollment mode' }
+        $AgentSession = $true
+    }
     if (-not [Environment]::Is64BitProcess) { throw '64-bit console required' }
     if (-not $CheckOnly -and ($Host.Name -ne 'ConsoleHost' -or [Console]::IsInputRedirected -or
         [Console]::IsOutputRedirected -or (Test-Path variable:PSSenderInfo))) {
@@ -111,8 +115,8 @@ try {
     if ($AgentSession) {
         $source = Join-Path $PSScriptRoot 'inbox-owner.mjs'
         $store = Join-Path $PSScriptRoot 'OwnerStore.ps1'
-        Assert-ReaderSource $source '51db9deba19ccf85f1d4fcc04d645c0bb4ac36a6cc5ddcfb80b992d5894fd4e0'
-        Assert-ReaderSource $store 'a550dc45b26e1b84cb5535f5d63d9c77ff4f652b5d33bf2467d2c7c48842afdc'
+        Assert-ReaderSource $source '2f51b2f52e8693d4f77c16ae153baefbe19fe33e763f24362c223b48a962a655'
+        Assert-ReaderSource $store 'fe52d5ca5651bfbc2c7d39471eed40fc54817892ac17699c16fc50f05daf4f5a'
         . $store
         $stage = 'PROFILE'
         $homeDir = [Environment]::GetFolderPath('UserProfile')
@@ -151,9 +155,15 @@ try {
         if (-not $worker.WaitForExit(4000) -or $worker.ExitCode -ne 0) { throw 'Incomplete exit' }
         Write-Host 'PREFLIGHT OK. No login was attempted.'
     } elseif ($AgentSession) {
-        Write-Host 'Allow local apps with this session grant to read INBOX totals and unread counts.'
-        Write-Host '12 requests maximum, 25 minutes. No headers, bodies, message lists, writes or sending.'
-        Write-Host 'Codex and Claude may retain the counts and times in their chat histories.'
+        if ($Persistent) {
+            Write-Host 'Connect Proton Mail on this Windows account until disabled or revoked.'
+            Write-Host 'Allow reading, drafting, organizing, Trash and connector settings. Confirm send and permanent deletion locally.'
+            Write-Host 'Same-user software can access this login. Model providers may retain tool results.'
+        } else {
+            Write-Host 'Allow local apps with this session grant to read INBOX totals and unread counts.'
+            Write-Host '12 requests maximum, 25 minutes. No headers, bodies, message lists, writes or sending.'
+            Write-Host 'Codex and Claude may retain the counts and times in their chat histories.'
+        }
         $stage = 'STORE'
         $enrolled = Test-OwnerStore
         if ($enrolled) {
@@ -171,6 +181,7 @@ try {
             if ($login.Length -lt 1 -or $login.Length -gt 254 -or $secret.Length -lt 1 -or $secret.Length -gt 256) {
                 throw 'Invalid length'
             }
+            if (-not $Persistent) {
             $stage = 'PHRASE'
             Write-Host 'Choose a separate strong local unlock phrase (14+ characters). Save it in your password manager.'
             $phrase = Read-Host 'New local unlock phrase (masked)' -AsSecureString
@@ -181,6 +192,7 @@ try {
             }
             $repeatPhrase.Dispose()
             $repeatPhrase = $null
+            }
         }
         $stage = 'CHECK'
         Write-BridgeRequest (ConvertTo-Json -Compress -InputObject @{
@@ -188,7 +200,18 @@ try {
             password = [Net.NetworkCredential]::new('', $secret).Password
         })
         if ((Read-BridgeReply) -cne 'VALIDATED') { throw 'Login verification failed' }
-        if (-not $enrolled) {
+        if ($Persistent) {
+            Write-BridgeRequest 'FINISH'
+            if ((Read-BridgeReply) -cne 'FINISHED' -or -not $worker.WaitForExit(4000) -or $worker.ExitCode -ne 0) {
+                throw 'Incomplete enrollment'
+            }
+            $stage = 'SAVE'
+            $gate = Enter-OwnerLock
+            try { Save-OwnerStore -Persistent -Username $login -Password $secret -Pin $pin }
+            finally { $gate.Dispose() }
+            Write-Host 'Persistent login verified and encrypted for this Windows user.'
+            exit 0
+        } elseif (-not $enrolled) {
             $stage = 'SAVE'
             Save-OwnerStore -Username $login -Password $secret -Pin $pin -Phrase $phrase
             Write-Host 'Encrypted login saved locally.'

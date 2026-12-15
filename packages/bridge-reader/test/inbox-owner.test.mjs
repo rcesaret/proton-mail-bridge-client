@@ -53,6 +53,18 @@ test('agent reads are separate read-only logins after validation and explicit en
   assert(!existsSync(file))
 })
 
+test('persistent enrollment checks the existing login without issuing a legacy session capability',async t=>{
+  const {directory,file}=folder(t)
+  const server=await startFixture(t,{inspection:{countsOnly:true,mailbox:'INBOX'}})
+  const trace=[]
+  const input=['VERIFIED',JSON.stringify({username:'fixture@example.invalid',password:'synthetic-only'}),'FINISH']
+  const ok=await ownerSession({port:server.port,directory,write:s=>trace.push(s),read:async()=>input.shift()})
+  assert.equal(ok,true)
+  assert.equal(server.state.logins,1)
+  assert.deepEqual(trace.slice(2),['VALIDATED','FINISHED'])
+  assert(!existsSync(file))
+})
+
 test('owner approval, valid login and store confirmation are all required',async t=>{
   for(const [input,n] of [
     [['NO'],0],

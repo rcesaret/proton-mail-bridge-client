@@ -1,4 +1,8 @@
-# Bridge reader · synthetic agent lab and read-only Windows Inbox counts
+# Proton Mail for local agents on Windows
+
+**[Connect the persistent mail tools](MAIL-ACCESS.md)** in a dedicated Codex or Claude Desktop Code project. The separate `proton_mail` server supports search, message text, new drafts, sending, labels, moves, Trash, folder management and connector preferences. It can make real changes. A Windows owner dialog reviews sends and permanent deletion requests. The other changes can take effect immediately.
+
+## Synthetic lab and optional read-only projects
 
 This subdirectory adds a synthetic-mail MCP server and independent tests to [googlarz/proton-mail-bridge-client](https://github.com/googlarz/proton-mail-bridge-client/tree/c081b3d166732bbad9714f98b0e704cd6b770ddc). The fork keeps the upstream application intact. **The default MCP server and demos use invented mail.** Only the Windows operator can enable [live aggregate Inbox counts](#live-inbox-counts-for-codex-and-claude-desktop) or run a [one-time count check](#windows-count-check). The application at the repository root has different capabilities and defaults. Run the commands from this directory. Keep credentials out of the checkout, shell commands, chat and client configuration.
 

@@ -1,5 +1,7 @@
 # Bridge reader validation record
 
+For the separate write-capable Windows connector, see [installation, security boundaries and validation](MAIL-ACCESS.md). The results below describe the earlier lab and limited owner sessions.
+
 **Baseline** · upstream `c081b3d166732bbad9714f98b0e704cd6b770ddc` · isolated Node 24.22.1 · Windows · no runtime package dependencies
 
 **0.2.0 result** · 273 automated tests passed on Windows, 0 failed, 0 skipped. The optional MCP SDK exercise also passed. Run the [commands in the README](README.md) from this package. Mail data and mailbox effects are simulated. The host observations below come from installed clients.

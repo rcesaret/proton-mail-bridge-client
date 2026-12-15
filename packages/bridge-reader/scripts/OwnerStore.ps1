@@ -1,5 +1,5 @@
-# Windows PowerShell 5.1 / .NET Framework 4.8. Dot-source from the private
-# operator console only. No command-line secrets, environment options or logs.
+# Windows PowerShell 5.1 / .NET Framework 4.8. Dot-source from the trusted
+# launcher only. No command-line secrets, environment options or logs.
 Add-Type -AssemblyName System.Security -ErrorAction Stop
 
 function Get-OwnerStoreBase {
@@ -56,11 +56,92 @@ function Get-OwnerStoreDirectory {
     return $dir
 }
 
-function Test-OwnerStore {
-    $path = [IO.Path]::Combine((Get-OwnerStoreDirectory), 'inbox.v1')
-    if (-not (Test-OwnerStorePath $path $false)) { return $false }
-    Assert-OwnerStoreAcl ([IO.File]::GetAccessControl($path)) $false
+function Initialize-OwnerStoreDirectory {
+    $dir = Get-OwnerStoreDirectory
+    if (-not (Test-OwnerStorePath $dir $true)) {
+        $null = [IO.Directory]::CreateDirectory($dir, (New-OwnerStoreAcl $true))
+    }
+    return Get-OwnerStoreDirectory
+}
+
+function Test-OwnerStoreFile([string]$Path) {
+    if (-not (Test-OwnerStorePath $Path $false)) { return $false }
+    Assert-OwnerStoreAcl ([IO.File]::GetAccessControl($Path)) $false
     return $true
+}
+
+function Test-OwnerStore {
+    return Test-OwnerStoreFile ([IO.Path]::Combine((Get-OwnerStoreDirectory), 'inbox.v1'))
+}
+
+# The launcher holds this handle for the entire persistent operation, including
+# any Bridge request. Disposing it (or process exit) releases the exclusive lock.
+function Enter-OwnerLock {
+    $path = [IO.Path]::Combine((Initialize-OwnerStoreDirectory), 'owner.lock')
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($timer.ElapsedMilliseconds -lt 20000) {
+        $null = Test-OwnerStorePath $path $false
+        try {
+            $stream = [IO.FileStream]::new($path, [IO.FileMode]::OpenOrCreate,
+                [Security.AccessControl.FileSystemRights]::FullControl, [IO.FileShare]::None,
+                4096, [IO.FileOptions]::None, (New-OwnerStoreAcl $false))
+        } catch [IO.IOException] {
+            # Only ERROR_SHARING_VIOLATION warrants a retry.
+            if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne 32) { throw }
+            Start-Sleep -Milliseconds 100
+            continue
+        }
+        try {
+            Assert-OwnerStoreAcl $stream.GetAccessControl() $false
+            if ($stream.Length -ne 0) { throw 'Invalid lock' }
+            return $stream
+        } catch { $stream.Dispose(); throw }
+    }
+    throw 'Owner lock busy'
+}
+
+function Get-PersistentState {
+    $dir = Get-OwnerStoreDirectory
+    # A revoke interrupted before deletion or a re-enrollment interrupted
+    # before removing the marker must remain denied until explicit recovery.
+    if (Test-OwnerStoreFile ([IO.Path]::Combine($dir, 'inbox.v2.revoked'))) { return 'Revoked' }
+    $enabled = Test-OwnerStoreFile ([IO.Path]::Combine($dir, 'inbox.v2'))
+    $disabled = Test-OwnerStoreFile ([IO.Path]::Combine($dir, 'inbox.v2.disabled'))
+    if ($enabled -and $disabled) { throw 'Conflicting persistent records' }
+    if ($enabled) { return 'Enabled' }
+    if ($disabled) { return 'Disabled' }
+    return 'Absent'
+}
+
+function Set-PersistentState([ValidateSet('Disable','Enable','Revoke')][string]$Action) {
+    $dir = Get-OwnerStoreDirectory
+    $enabled = [IO.Path]::Combine($dir, 'inbox.v2')
+    $disabled = [IO.Path]::Combine($dir, 'inbox.v2.disabled')
+    $revoked = [IO.Path]::Combine($dir, 'inbox.v2.revoked')
+    if ($Action -eq 'Revoke') {
+        # Publish the deny marker first. Repeating Revoke completes cleanup
+        # even if a prior attempt stopped with an encrypted file remaining.
+        if (-not (Test-OwnerStoreFile $revoked)) {
+            $marker = [IO.FileStream]::new($revoked, [IO.FileMode]::CreateNew,
+                [Security.AccessControl.FileSystemRights]::FullControl, [IO.FileShare]::None,
+                4096, [IO.FileOptions]::WriteThrough, (New-OwnerStoreAcl $false))
+            try {
+                Assert-OwnerStoreAcl $marker.GetAccessControl() $false
+                $marker.Flush($true)
+            } finally { $marker.Dispose() }
+        }
+        foreach ($file in $enabled, $disabled) {
+            if (Test-OwnerStoreFile $file) { [IO.File]::Delete($file) }
+        }
+        return
+    }
+    $state = Get-PersistentState
+    if ($state -notin 'Enabled','Disabled') { throw 'No persistent record' }
+    if ($Action -eq 'Disable') {
+        if ($state -eq 'Enabled') { [IO.File]::Move($enabled, $disabled) }
+    } elseif ($Action -eq 'Enable') {
+        if ($state -eq 'Disabled') { [IO.File]::Move($disabled, $enabled) }
+    } else { throw 'Unknown action' }
 }
 
 function Get-OwnerStoreKey([SecureString]$Phrase, [byte[]]$Salt, [byte[]]$RejectPassword) {
@@ -97,11 +178,32 @@ function Copy-OwnerField([SecureString]$Field, [byte[]]$Buffer, [int]$Offset) {
     } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
 }
 
-function Save-OwnerStore([SecureString]$Username, [SecureString]$Password, [string]$Pin, [SecureString]$Phrase) {
+# V2 uses public, purpose-specific DPAPI entropy with a per-record salt.
+# Any process running as this Windows user can in principle decrypt it.
+function Get-PersistentEntropy([byte[]]$Salt) {
+    if ($Salt.Length -ne 16) { throw 'Invalid salt' }
+    return ,([byte[]]([Text.Encoding]::ASCII.GetBytes('ProtonReader/inbox.v2/PR02') + $Salt))
+}
+
+function Save-OwnerStore([SecureString]$Username, [SecureString]$Password, [string]$Pin,
+                         [SecureString]$Phrase, [switch]$Persistent) {
     if ($Pin -notmatch '\A[0-9a-f]{64}\z' -or $null -eq $Username -or $null -eq $Password -or
         $Username.Length -lt 1 -or $Username.Length -gt 254 -or
         $Password.Length -lt 1 -or $Password.Length -gt 256) { throw 'Invalid store input' }
-    if (Test-OwnerStore) { throw 'Store already exists' }
+    if ($Persistent) {
+        if ($PSBoundParameters.ContainsKey('Phrase')) { throw 'Conflicting store modes' }
+        $dir = Get-OwnerStoreDirectory
+        $path = [IO.Path]::Combine($dir, 'inbox.v2')
+        $marker = [IO.Path]::Combine($dir, 'inbox.v2.revoked')
+        $reenroll = Test-OwnerStoreFile $marker
+        if ((Test-OwnerStoreFile $path) -or
+            (Test-OwnerStoreFile ([IO.Path]::Combine($dir, 'inbox.v2.disabled')))) { throw 'Store already exists' }
+        $tag = 'PR02'
+    } else {
+        if (Test-OwnerStore) { throw 'Store already exists' }
+        $path = [IO.Path]::Combine((Get-OwnerStoreDirectory), 'inbox.v1')
+        $tag = 'PR01'
+    }
     $salt = [byte[]]::new(16)
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
     try { $rng.GetBytes($salt) } finally { $rng.Dispose() }
@@ -117,7 +219,8 @@ function Save-OwnerStore([SecureString]$Username, [SecureString]$Password, [stri
         Copy-OwnerField $Username $plain 65
         Copy-OwnerField $Password $reject 0
         $reject.CopyTo($plain, 65 + $Username.Length)
-        $key = Get-OwnerStoreKey $Phrase $salt $reject
+        if ($Persistent) { $key = Get-PersistentEntropy $salt }
+        else { $key = Get-OwnerStoreKey $Phrase $salt $reject }
         $sealed = [Security.Cryptography.ProtectedData]::Protect(
             $plain, $key, [Security.Cryptography.DataProtectionScope]::CurrentUser)
     } finally {
@@ -127,12 +230,7 @@ function Save-OwnerStore([SecureString]$Username, [SecureString]$Password, [stri
     }
     if ($sealed.Length -gt 8192) { throw 'Unexpected protected data length' }
 
-    $dir = Get-OwnerStoreDirectory
-    if (-not (Test-OwnerStorePath $dir $true)) {
-        $null = [IO.Directory]::CreateDirectory($dir, (New-OwnerStoreAcl $true))
-    }
-    $dir = Get-OwnerStoreDirectory
-    $path = [IO.Path]::Combine($dir, 'inbox.v1')
+    $dir = Initialize-OwnerStoreDirectory
     $temp = [IO.Path]::Combine($dir, [Guid]::NewGuid().ToString('N') + '.tmp')
     $stream = [IO.FileStream]::new($temp, [IO.FileMode]::CreateNew,
         [Security.AccessControl.FileSystemRights]::FullControl, [IO.FileShare]::None,
@@ -140,8 +238,8 @@ function Save-OwnerStore([SecureString]$Username, [SecureString]$Password, [stri
     try {
         try {
             Assert-OwnerStoreAcl $stream.GetAccessControl() $false
-            # V1: 4-byte format tag, salt, 16-bit LE length, protected payload.
-            $stream.Write([Text.Encoding]::ASCII.GetBytes('PR01'), 0, 4)
+            # Both versions have a 4-byte tag, salt, 16-bit LE length and protected payload.
+            $stream.Write([Text.Encoding]::ASCII.GetBytes($tag), 0, 4)
             $stream.Write($salt, 0, 16)
             $stream.Write([BitConverter]::GetBytes([uint16]$sealed.Length), 0, 2)
             $stream.Write($sealed, 0, $sealed.Length)
@@ -149,18 +247,31 @@ function Save-OwnerStore([SecureString]$Username, [SecureString]$Password, [stri
         } finally { $stream.Dispose() }
         # Two-argument Move rejects an existing destination, even after a race.
         [IO.File]::Move($temp, $path)
+        if ($Persistent -and $reenroll) { [IO.File]::Delete($marker) }
     } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
 }
 
-function Read-OwnerStore([string]$Pin, [SecureString]$Phrase) {
-    if ($Pin -notmatch '\A[0-9a-f]{64}\z' -or -not (Test-OwnerStore)) { throw 'Store unavailable' }
-    $path = [IO.Path]::Combine((Get-OwnerStoreDirectory), 'inbox.v1')
+function Read-OwnerStore([string]$Pin, [SecureString]$Phrase, [switch]$Persistent) {
+    # Only a persistent caller may obtain the enrolled pin before connecting.
+    # The transport must match it on the live TLS connection before login.
+    $checkPin = -not $Persistent -or $PSBoundParameters.ContainsKey('Pin')
+    if ($checkPin -and $Pin -notmatch '\A[0-9a-f]{64}\z') { throw 'Store unavailable' }
+    if ($Persistent) {
+        if ($PSBoundParameters.ContainsKey('Phrase')) { throw 'Conflicting store modes' }
+        if ((Get-PersistentState) -ne 'Enabled') { throw 'Store unavailable' }
+        $path = [IO.Path]::Combine((Get-OwnerStoreDirectory), 'inbox.v2')
+        $tag = 'PR02'
+    } else {
+        if (-not (Test-OwnerStore)) { throw 'Store unavailable' }
+        $path = [IO.Path]::Combine((Get-OwnerStoreDirectory), 'inbox.v1')
+        $tag = 'PR01'
+    }
     $stream = [IO.File]::Open($path, 'Open', 'Read', 'None')
     try {
         Assert-OwnerStoreAcl $stream.GetAccessControl() $false
         if ($stream.Length -lt 23 -or $stream.Length -gt 8214) { throw 'Invalid store size' }
         $reader = [IO.BinaryReader]::new($stream)
-        if ([Text.Encoding]::ASCII.GetString($reader.ReadBytes(4)) -cne 'PR01') { throw 'Unknown format' }
+        if ([Text.Encoding]::ASCII.GetString($reader.ReadBytes(4)) -cne $tag) { throw 'Unknown format' }
         $salt = $reader.ReadBytes(16)
         $length = $reader.ReadUInt16()
         if ($stream.Length -ne (22 + $length)) { throw 'Invalid store length' }
@@ -168,7 +279,8 @@ function Read-OwnerStore([string]$Pin, [SecureString]$Phrase) {
         if ($sealed.Length -ne $length) { throw 'Incomplete store' }
     } finally { $stream.Dispose() }
 
-    $key = Get-OwnerStoreKey $Phrase $salt $null
+    if ($Persistent) { $key = Get-PersistentEntropy $salt }
+    else { $key = Get-OwnerStoreKey $Phrase $salt $null }
     try {
         $plain = [Security.Cryptography.ProtectedData]::Unprotect(
             $sealed, $key, [Security.Cryptography.DataProtectionScope]::CurrentUser)
@@ -178,8 +290,10 @@ function Read-OwnerStore([string]$Pin, [SecureString]$Phrase) {
     $username = [SecureString]::new()
     $password = [SecureString]::new()
     try {
-        if ($plain.Length -lt 67 -or $plain.Length -gt 575 -or
-            [Text.Encoding]::ASCII.GetString($plain, 0, 64) -cne $Pin.ToLowerInvariant()) {
+        if ($plain.Length -lt 67 -or $plain.Length -gt 575) { throw 'Invalid fields' }
+        $storedPin = [Text.Encoding]::ASCII.GetString($plain, 0, 64)
+        if ($storedPin -cnotmatch '\A[0-9a-f]{64}\z' -or
+            ($checkPin -and $storedPin -cne $Pin.ToLowerInvariant())) {
             throw 'Invalid store or changed certificate'
         }
         $size = [int]$plain[64]
@@ -192,6 +306,7 @@ function Read-OwnerStore([string]$Pin, [SecureString]$Phrase) {
         }
         $username.MakeReadOnly()
         $password.MakeReadOnly()
+        if ($Persistent) { return [pscustomobject]@{Username=$username;Password=$password;Pin=$storedPin} }
         return [pscustomobject]@{Username=$username;Password=$password}
     } catch {
         $username.Dispose()

@@ -111,7 +111,7 @@ export async function startFixture(t, { mode='starttls', variant='mixed', wrongN
       buffer += chunk.toString('ascii')
       if (buffer.length > 1024) return socket.destroy()
       if (!buffer.endsWith(CRLF)) return
-      const match = /^([A-Z]\d+) ([^\r\n]+)\r\n$/.exec(buffer)
+      const match = /^([A-Z]{1,6}\d+) ([^\r\n]+)\r\n$/.exec(buffer)
       buffer = ''
       if (!match) return socket.destroy()
       const [, tag, request] = match

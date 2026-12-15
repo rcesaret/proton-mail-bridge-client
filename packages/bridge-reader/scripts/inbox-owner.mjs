@@ -135,7 +135,9 @@ export async function ownerSession({port=1143,directory,read,write}){
     check(result.readOnly===true && valid(result.exists) && valid(result.unread) && result.unread<=result.exists)
     write('VALIDATED')
     stage='ENABLE'
-    check(await read()==='ENABLE')
+    const next=await read()
+    if(next==='FINISH'){write('FINISHED');return true}
+    check(next==='ENABLE')
     stage='LOCAL'
     session=await openCounts({directory,collect})
     write('RUNNING')

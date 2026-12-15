@@ -19,8 +19,113 @@ function New-StoreFixtureField([string]$Value) {
     return $s
 }
 
+function Assert-StoreFields($Value, [switch]$Persistent) {
+    try {
+        $names = $Value.PSObject.Properties.Name -join ','
+        if ($Persistent) {
+            Assert-StoreTest ($names -ceq 'Username,Password,Pin' -and $Value.Pin -ceq $pin)
+        } else { Assert-StoreTest ($names -ceq 'Username,Password') }
+        Assert-StoreTest ($Value.Username -is [SecureString] -and $Value.Password -is [SecureString])
+        Assert-StoreTest ($Value.Username.IsReadOnly() -and $Value.Password.IsReadOnly())
+        Assert-StoreTest ([Net.NetworkCredential]::new('', $Value.Username).Password -ceq 'fixture@example.invalid')
+        Assert-StoreTest ([Net.NetworkCredential]::new('', $Value.Password).Password -ceq 'fixture-password')
+    } finally { $Value.Username.Dispose(); $Value.Password.Dispose() }
+}
+
+function Test-PersistentFixture {
+    $lock = Enter-OwnerLock
+    try {
+        Assert-StoreTest ($lock -is [IO.FileStream] -and $lock.Name -ceq $lockPath)
+        Assert-OwnerStoreAcl $lock.GetAccessControl() $false
+        Assert-StoreFailure { [IO.File]::Open($lockPath, 'Open', 'Read', 'None').Dispose() }
+        Assert-StoreTest ((Get-PersistentState) -ceq 'Absent')
+        Assert-StoreFailure { Read-OwnerStore -Persistent }
+        Assert-StoreFailure { Set-PersistentState -Action Enable }
+        Assert-StoreFailure { Set-PersistentState -Action Disable }
+        Assert-StoreFailure { Save-OwnerStore -Persistent -Username $user -Password $pw -Pin 'invalid' }
+        Assert-StoreFailure { Save-OwnerStore -Persistent -Username $user -Password $pw -Pin $pin -Phrase $phrase }
+        Save-OwnerStore -Persistent -Username $user -Password $pw -Pin $pin.ToUpperInvariant()
+        Assert-StoreTest ((Get-PersistentState) -ceq 'Enabled')
+        Assert-OwnerStoreAcl ([IO.File]::GetAccessControl($active)) $false
+        $v2 = [IO.File]::ReadAllBytes($active)
+        Assert-StoreTest ([Text.Encoding]::ASCII.GetString($v2,0,4) -ceq 'PR02')
+        foreach ($encoding in [Text.Encoding]::ASCII, [Text.Encoding]::Unicode) {
+            Assert-StoreTest ($encoding.GetString($v2) -notmatch 'fixture|operator|example|password|abababab')
+        }
+        Assert-StoreFailure { Save-OwnerStore -Persistent -Username $user -Password $pw -Pin ('cd' * 32) }
+        Assert-StoreFailure { Read-OwnerStore -Persistent -Phrase $phrase }
+        Assert-StoreFailure { Read-OwnerStore -Persistent -Pin ('cd' * 32) }
+        Assert-StoreFailure { Read-OwnerStore -Persistent -Pin '' }
+        Assert-StoreFields (Read-OwnerStore -Persistent -Pin $pin) -Persistent
+        Assert-StoreFields (Read-OwnerStore -Persistent) -Persistent
+
+        # Rewriting a version tag cannot convert the phrase store to v2.
+        $substitute = $raw.Clone()
+        $substitute[3] = [byte][char]'2'
+        [IO.File]::WriteAllBytes($active, $substitute)
+        Assert-StoreFailure { Read-OwnerStore -Persistent }
+        foreach ($i in 3, 4, -1) {
+            $damaged = $v2.Clone()
+            $damaged[$i] = $damaged[$i] -bxor 1
+            [IO.File]::WriteAllBytes($active, $damaged)
+            Assert-StoreFailure { Read-OwnerStore -Persistent }
+        }
+        [IO.File]::WriteAllBytes($active, $v2)
+        Set-PersistentState -Action Disable
+        Set-PersistentState -Action Disable
+        Assert-StoreTest ((Get-PersistentState) -ceq 'Disabled' -and -not [IO.File]::Exists($active))
+        Assert-StoreFailure { Read-OwnerStore -Persistent }
+        Assert-StoreFailure { Save-OwnerStore -Persistent -Username $user -Password $pw -Pin $pin }
+        Set-PersistentState -Action Enable
+        Set-PersistentState -Action Enable
+        Assert-StoreTest ([Convert]::ToBase64String([IO.File]::ReadAllBytes($active)) -ceq [Convert]::ToBase64String($v2))
+        Assert-StoreFields (Read-OwnerStore -Persistent) -Persistent
+    } finally { $lock.Dispose() }
+
+    $lock = Enter-OwnerLock
+    try {
+        # Simulate interrupted revoke by holding the active record open.
+        $busy = [IO.File]::Open($active, 'Open', 'Read', 'None')
+        try { Assert-StoreFailure { Set-PersistentState -Action Revoke } }
+        finally { $busy.Dispose() }
+        Assert-StoreTest ((Get-PersistentState) -ceq 'Revoked' -and [IO.File]::Exists($active))
+        Assert-StoreFailure { Read-OwnerStore -Persistent }
+        Assert-StoreFailure { Save-OwnerStore -Persistent -Username $user -Password $pw -Pin $pin }
+        Set-PersistentState -Action Revoke
+        Assert-StoreTest (-not [IO.File]::Exists($active))
+        Assert-StoreTest ([IO.File]::ReadAllBytes($revoked).Length -eq 0)
+        Assert-OwnerStoreAcl ([IO.File]::GetAccessControl($revoked)) $false
+        Assert-StoreFailure { Set-PersistentState -Action Enable }
+        Assert-StoreFailure { Read-OwnerStore -Persistent }
+        Save-OwnerStore -Persistent -Username $user -Password $pw -Pin $pin
+        Assert-StoreTest (-not [IO.File]::Exists($revoked))
+        Assert-StoreFields (Read-OwnerStore -Persistent) -Persistent
+        Set-PersistentState -Action Disable
+        Set-PersistentState -Action Revoke
+        Assert-StoreTest ((Get-PersistentState) -ceq 'Revoked' -and -not [IO.File]::Exists($disabled))
+        Assert-StoreTest ([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -ceq [Convert]::ToBase64String($raw))
+
+        # Replacements that merely inherit the owner's ACL are untrusted.
+        [IO.File]::Delete($revoked)
+        foreach ($path in $active, $disabled, $revoked) {
+            [IO.File]::WriteAllBytes($path, $v2)
+            Assert-StoreFailure { Get-PersistentState }
+            Assert-StoreFailure { Read-OwnerStore -Persistent }
+            [IO.File]::Delete($path)
+        }
+    } finally { $lock.Dispose() }
+    [IO.File]::Delete($lockPath)
+    [IO.File]::WriteAllBytes($lockPath, [byte[]]::new(0))
+    Assert-StoreFailure { (Enter-OwnerLock).Dispose() }
+    [IO.File]::Delete($lockPath)
+}
+
 $dir = [IO.Path]::Combine($sample, 'ProtonReader')
 $file = [IO.Path]::Combine($dir, 'inbox.v1')
+$active = [IO.Path]::Combine($dir, 'inbox.v2')
+$disabled = [IO.Path]::Combine($dir, 'inbox.v2.disabled')
+$revoked = [IO.Path]::Combine($dir, 'inbox.v2.revoked')
+$lockPath = [IO.Path]::Combine($dir, 'owner.lock')
 $descriptor = [IO.Path]::Combine($dir, 'test-descriptor')
 $pin = 'ab' * 32
 $user = New-StoreFixtureField 'fixture@example.invalid'
@@ -42,6 +147,7 @@ try {
     Assert-StoreTest (Test-OwnerStore)
     Assert-StoreTest ([IO.Directory]::GetFileSystemEntries($dir).Count -eq 1)
     $raw = [IO.File]::ReadAllBytes($file)
+    Assert-StoreTest ([Text.Encoding]::ASCII.GetString($raw,0,4) -ceq 'PR01')
     foreach ($encoding in [Text.Encoding]::ASCII, [Text.Encoding]::Unicode) {
         Assert-StoreTest ($encoding.GetString($raw) -notmatch 'fixture|operator|example|password|abababab')
     }
@@ -55,14 +161,10 @@ try {
         $rules[0].IdentityReference.Equals([Security.Principal.WindowsIdentity]::GetCurrent().User))
     [IO.File]::Delete($descriptor)
 
-    $value = Read-OwnerStore -Pin $pin.ToUpperInvariant() -Phrase $phrase
-    try {
-        Assert-StoreTest (($value.PSObject.Properties.Name -join ',') -ceq 'Username,Password')
-        Assert-StoreTest ($value.Username -is [SecureString] -and $value.Password -is [SecureString])
-        Assert-StoreTest ($value.Username.IsReadOnly() -and $value.Password.IsReadOnly())
-        Assert-StoreTest ([Net.NetworkCredential]::new('', $value.Username).Password -ceq 'fixture@example.invalid')
-        Assert-StoreTest ([Net.NetworkCredential]::new('', $value.Password).Password -ceq 'fixture-password')
-    } finally { $value.Username.Dispose(); $value.Password.Dispose() }
+    Test-PersistentFixture
+    Assert-StoreFields (Read-OwnerStore -Pin $pin.ToUpperInvariant() -Phrase $phrase)
+    Assert-StoreFailure { Read-OwnerStore -Phrase $phrase }
+    Assert-StoreFailure { Read-OwnerStore -Pin $pin }
     Assert-StoreFailure { Read-OwnerStore $pin $wrong }
     Assert-StoreFailure { Read-OwnerStore ('cd' * 32) $phrase }
 
@@ -95,12 +197,14 @@ try {
     [IO.Directory]::Delete($dir)
     $null = [IO.Directory]::CreateDirectory($dir)
     Assert-StoreFailure { Test-OwnerStore }
+    Assert-StoreFailure { (Enter-OwnerLock).Dispose() }
     Assert-StoreFailure { Save-OwnerStore $user $pw $pin $phrase }
     Assert-StoreTest (-not [IO.File]::Exists($file))
 } finally {
     foreach ($field in $fields) { $field.Dispose() }
-    if ([IO.File]::Exists($descriptor)) { [IO.File]::Delete($descriptor) }
-    if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) }
+    foreach ($path in $descriptor, $file, $active, $disabled, $revoked, $lockPath) {
+        if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+    }
     if ([IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir) }
     [IO.Directory]::Delete($sample)
 }

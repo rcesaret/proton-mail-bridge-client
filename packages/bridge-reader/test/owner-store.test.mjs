@@ -4,7 +4,9 @@ import {spawnSync} from 'node:child_process'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
-if(process.platform==='win32')test('Windows DPAPI owner store requires a separate phrase, matching certificate and private ACLs',()=>{
+test('Windows DPAPI stores isolate phrase and persistent modes, pinning, locking and revocation',{
+  skip:process.platform!=='win32',
+},()=>{
   const ps=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
   const script=fileURLToPath(new URL('./support/owner-store.ps1',import.meta.url))
   const run=spawnSync(ps,['-NoProfile','-NonInteractive','-File',script],{

@@ -26,13 +26,17 @@ export function validatedCounts(reply,now=Date.now()){
   return counts
 }
 
-async function diagnose(exe,discoverOnly){
+async function diagnose(exe,discoverOnly,mail){
+  const full=mail?await import('./setup-mail-project.mjs'):null
+  const service=mail?full.server:server
+  const expected=mail?[...full.tools].sort():[tool]
   let root,child,closed,phase='project setup'
   try{
     root=realpathSync(mkdtempSync(join(tmpdir(),'reader-counts-check-')))
     const home=join(root,'home'),cwd=join(root,'project')
     mkdirSync(home,{mode:0o700})
-    setupCountsProject(cwd,discoverOnly?undefined:homedir())
+    const setup=mail?full.setupMailProject:setupCountsProject
+    setup(cwd,discoverOnly?undefined:homedir())
     writeFileSync(join(home,'config.toml'),'[projects.'+JSON.stringify(cwd)+']\ntrust_level = "trusted"\n',
       {flag:'wx',mode:0o600})
     const env={CODEX_HOME:home,HOME:home,USERPROFILE:home,TMPDIR:root,TEMP:root,TMP:root}
@@ -72,7 +76,7 @@ async function diagnose(exe,discoverOnly){
     let info
     for(let i=0;i<15;i++){
       const {data}=await call('mcpServerStatus/list',{threadId,detail:'toolsAndAuthOnly'})
-      info=data.find(s=>s.name===server)
+      info=data.find(s=>s.name===service)
       if(info?.runtimeStatus==='connected' && Object.keys(info.tools).length)break
       await delay(300)
     }
@@ -80,12 +84,13 @@ async function diagnose(exe,discoverOnly){
     assert.equal(info?.runtimeStatus,'connected')
     assert.equal(info.serverInfo.name,identity.name)
     assert.equal(info.serverInfo.version,identity.version)
-    assert.deepEqual(Object.keys(info.tools),[tool])
+    assert.deepEqual(Object.keys(info.tools).sort(),expected)
     if(discoverOnly){
-      console.log('Codex discovered the Inbox counts tool. No mailbox query was made.')
+      console.log(mail?'Codex discovered all '+expected.length+' Proton Mail tools. No mailbox query was made.':
+        'Codex discovered the Inbox counts tool. No mailbox query was made.')
       return
     }
-    const reply=await call('mcpServer/tool/call',{threadId,server,tool,arguments:{}})
+    const reply=await call('mcpServer/tool/call',{threadId,server:service,tool,arguments:{}})
     phase='Inbox counts verification'
     console.log(JSON.stringify(validatedCounts(reply)))
   }catch{
@@ -104,11 +109,11 @@ async function diagnose(exe,discoverOnly){
 
 if(process.argv[1] && realpathSync(process.argv[1])===fileURLToPath(import.meta.url)){
   const [exe,flag]=process.argv.slice(2)
-  if(!localAbsolute(exe) || process.argv.length>4 || (flag!==undefined && flag!=='--discover-only')){
-    console.error('Supply an absolute trusted Codex executable path, optionally followed by --discover-only.')
+  if(!localAbsolute(exe) || process.argv.length>4 || ![undefined,'--discover-only','--mail-discover','--mail-counts'].includes(flag)){
+    console.error('Supply an absolute trusted Codex executable path, optionally followed by --discover-only, --mail-discover or --mail-counts.')
     process.exitCode=2
   }else{
-    try{await diagnose(exe,flag==='--discover-only')}
+    try{await diagnose(exe,flag==='--discover-only'||flag==='--mail-discover',flag?.startsWith('--mail-'))}
     catch{console.error('Codex counts diagnostic cleanup failed.');process.exitCode=1}
   }
 }
