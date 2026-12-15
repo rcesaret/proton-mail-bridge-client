@@ -90,7 +90,8 @@ test('every supported operation dispatches exactly once with a validated copy', 
     ['proton_inbox_counts',{}], ['proton_settings',{}], ['proton_folders',{}],
     ['proton_search',{}],
     ['proton_search',{folder:'Folders/México',query:'🌱'.repeat(256),from:'x',subject:'y',
-      since:'2024-02-29',before:'2024-03-01',unread:false,limit:25,beforeUid:0xffffffff,uidValidity:47}],
+      since:'2024-02-29',before:'2024-03-01',unread:false,starred:true,limit:25,beforeUid:0xffffffff,uidValidity:47}],
+    ['proton_search',{starred:false}],
     ['proton_read',message],
     ['proton_read',{...message,readOnly:true}],
     ['proton_purge',{...message,folder:'Trash'}],
@@ -152,6 +153,7 @@ test('invalid dates, identities, settings, unknown fields and non-data propertie
   for (const args of [
     null, [], Object.create(message), {folder:' '}, {query:'aaa\nbbb'}, {from:'\u0085x'}, {subject:'\u2028'},
     {query:'\ud800'}, {subject:'🌱'.repeat(257)}, {unread:1}, {limit:0}, {limit:26}, {beforeUid:0},
+    {starred:1}, {starred:'true'}, {starred:null},
     {since:'0000-01-01'}, {since:'2026-02-29'}, {before:'2026-04-31'}, {since:'2026-01-01T00:00:00Z'},
     {since:'2026-01-02',before:'2026-01-01'}, {since:'2026-01-01',before:'2026-01-01'},
   ]) cases.push(['proton_search',args])

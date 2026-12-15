@@ -114,7 +114,7 @@ def execute(name, args, config, identity, confirm, connect=connection):
     settings(config)
     if name == "proton_settings":
         validate_fields(args, ())
-        return {"settings": config, "scope": "local_connector", "readOnlyOverride": True,
+        return {"settings": config, "scope": "local_connector", "readOnlyOverride": True, "starredFilter": True,
                 "confirmationRequired": ["proton_send", "proton_purge"]}
     if name == "proton_configure":
         validate_fields(args, (), DEFAULTS)

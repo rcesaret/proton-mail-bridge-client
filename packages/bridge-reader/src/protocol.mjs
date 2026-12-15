@@ -1,4 +1,4 @@
-// Synthetic reader only. No resources, prompts, tasks, callbacks or outbound requests.
+// Shared stdio dispatcher. No resources, prompts, tasks, callbacks or outbound requests.
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const MAX_LINE = 64 * 1024;
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -49,10 +49,15 @@ async function* frames(input) {
 // Reflect only fixed guidance derived from the requested operation. Neither
 // exception text nor distinctions between unknown, foreign and stale IDs escape.
 function guidance(name, args) {
-  if (name.startsWith("proton_") && name !== "proton_inbox_counts")
-    return "Mail unavailable. Check the arguments and local connection. A change may already have occurred. Verify before acting and never retry automatically.";
   if (name === "proton_inbox_counts")
     return "Inbox counts unavailable. This tool accepts no arguments and requires an active owner session. Do not report zero, retry, look for credentials or try another connection.";
+  if (name === "proton_search" || name === "proton_folders" || name === "proton_settings")
+    return "Read-only request failed. Do not infer an empty result or a setting. Check the arguments and local connection. Never retry automatically.";
+  if (name === "proton_read" && Object.hasOwn(args, "readOnly") && args.readOnly === true)
+    return "Protected read failed. Keep readOnly=true. Do not infer message content. Never retry automatically.";
+  // A normal body read can set the Seen flag. Treat new operations conservatively.
+  if (name.startsWith("proton_"))
+    return "Mail unavailable. Check the arguments and local connection. A change may already have occurred. Verify before acting and never retry automatically.";
   if (name === "mail_read_text" || name === "mail_extract")
     return "Read unavailable. A current handle and one-use owner selection are required. Check mail_status. Never retry automatically.";
   if (args.cursor || args.continuation)

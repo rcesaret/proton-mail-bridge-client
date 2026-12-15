@@ -213,6 +213,36 @@ class ReadTests(unittest.TestCase):
         self.assertIsNone(last["nextBeforeUid"])
         self.assertIsNone(last["nextPage"])
 
+    def test_starred_filter_requires_a_boolean_before_selection(self):
+        for value in (0, 1, None, "false", [], {}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                execute(self.client(), "proton_search", {"starred": value})
+
+    def test_starred_filter_combines_with_unread_and_reports_actual_flags(self):
+        for starred, unread, terms, flags in (
+            (True, True, "UNSEEN FLAGGED", b"\\fLaGgEd"),
+            (True, False, "SEEN FLAGGED", b"\\FLAGGED \\SeEn"),
+            (False, True, "UNSEEN UNFLAGGED", b""),
+            (False, False, "SEEN UNFLAGGED", b"\\Seen \\Answered"),
+        ):
+            with self.subTest(terms=terms):
+                search = f'UID SEARCH UID 1:50 SUBJECT "test" {terms}'
+                client = self.client(examine(), (search, b"* SEARCH 45\r\n"), metadata(45, flags=flags))
+                result = execute(client, "proton_search",
+                                 {"subject": "test", "unread": unread, "starred": starred})
+                item, = result["messages"]
+                self.assertIs(item["unread"], unread)
+                self.assertIs(item["starred"], starred)
+
+    def test_star_state_comes_from_fetch_even_if_it_changed_after_search(self):
+        search = ("UID SEARCH UID 1:50 FLAGGED", b"* SEARCH 45\r\n")
+        client = self.client(examine(), search, metadata(45, flags=b"$Flagged"))
+        item, = execute(client, "proton_search", {"starred": True})["messages"]
+        self.assertIs(item["starred"], False)
+        item = preview(self.client(examine(), metadata(45, flags=b"\\fLAGGED")), ID)
+        self.assertIs(item["starred"], True)
+        self.assertIs(item["unread"], True)
+
     def test_search_continuation_requires_complete_valid_identity_before_selection(self):
         page = {"folder": "INBOX", "uidValidity": 101, "beforeUid": 45}
         for invalid in ({"beforeUid": 45}, {"folder": "INBOX", "beforeUid": 45},

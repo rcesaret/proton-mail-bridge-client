@@ -13,9 +13,9 @@ $files = @{
     'OwnerStore.ps1' = 'fe52d5ca5651bfbc2c7d39471eed40fc54817892ac17699c16fc50f05daf4f5a'
     'Mail-Broker.ps1' = '8a862aaab31714966e744970fdf6b0a1104ebd21f148b9ac241f967ad049d353'
     'Mail-Consent.ps1' = '4459c0f39393bb676f70c1301be54751a560d6d22a86d9dfb2f855c16ae13882'
-    'mail_worker.py' = '00b1c1281ed7c56a2aee634cf07e0564846dd81aeae0efbc08a411fe69866d7f'
+    'mail_worker.py' = '5a85401a2148e304e5e0e5c52d9f6f9298aac57def1322ff6e2c558f269854dc'
     'mail_common.py' = 'bc285aeecacefc455cb9c348e03980e1d897bb69be3b483ef6581917f7d0e23f'
-    'mail_read.py' = 'ea117766e2afb652e4a60436bb1e5d7a17df398d525cd5fe0dbc10375883f62f'
+    'mail_read.py' = '2501271498b3875a7df64359b6f655038c4c1feea9977f8ef3a86ec7aab931a6'
     'mail_compose.py' = '4316421963edf753549c16cb70cd55de2e6dce147374bc23c7b6ba8315cb985d'
     'mail_actions.py' = 'cc2a9d3376728da2f56702a7a833cde2858bfa3a42e273f0d6d0a4f42ecf760c'
 }

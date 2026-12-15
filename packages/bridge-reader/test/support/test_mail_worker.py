@@ -77,6 +77,9 @@ class RoutingTests(IsolatedWorker):
             "defaultFolder": "INBOX", "pageSize": 10, "markReadOnOpen": False,
         })
         self.assertEqual(set(result["confirmationRequired"]), {"proton_send", "proton_purge"})
+        self.assertIs(result["starredFilter"], True)
+        with self.assertRaises(ValueError):
+            self.execute("proton_configure", {"starredFilter": False})
         updated = self.execute("proton_configure", {"pageSize": 25, "markReadOnOpen": True})
         self.assertEqual(updated["settings"], {**self.config, "pageSize": 25, "markReadOnOpen": True})
         self.assertEqual(self.config["pageSize"], 10)

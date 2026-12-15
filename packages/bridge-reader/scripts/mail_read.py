@@ -199,10 +199,11 @@ def _filters(args):
                 criteria.extend([criterion, quote(value)])
             else:
                 literals.append((criterion, value.encode("utf-8")))
-    if "unread" in args:
-        if type(args["unread"]) is not bool:
-            raise ValueError("Invalid unread flag")
-        criteria.append("UNSEEN" if args["unread"] else "SEEN")
+    for key, positive, negative in (("unread", "UNSEEN", "SEEN"), ("starred", "FLAGGED", "UNFLAGGED")):
+        if key in args:
+            if type(args[key]) is not bool:
+                raise ValueError(f"Invalid {key} flag")
+            criteria.append(positive if args[key] else negative)
     for key in ("since", "before"):
         if key in args:
             raw = args[key]
@@ -254,7 +255,7 @@ def validate_search_page(args):
 
 def _search(client, args):
     validate_fields(args, (), ("folder", "query", "from", "subject", "since", "before",
-                               "unread", "limit", "beforeUid", "uidValidity"))
+                               "unread", "starred", "limit", "beforeUid", "uidValidity"))
     validate_search_page(args)
     folder = args.get("folder", "INBOX")
     limit = args.get("limit", 10)
@@ -351,9 +352,11 @@ def _metadata(client, folder, generation, uid, *, read=False):
     headers = HeaderParser().parsestr(raw.decode("utf-8", "replace"))
     flags = fields.get("FLAGS")
     _check(isinstance(flags, list))
+    normalized = {_string(flag).lower() for flag in flags}
     result = {"folder": folder, "uidValidity": generation, "uid": uid,
               "size": _number(fields.get("RFC822.SIZE")),
-              "unread": not any(_string(f).lower() == "\\seen" for f in flags),
+              "unread": "\\seen" not in normalized,
+              "starred": "\\flagged" in normalized,
               "headersTruncated": len(raw) == _HEADER_BYTES}
     for key in ("From", "To", "Cc", "Reply-To", "Subject", "Date", "Message-ID"):
         name = {"Reply-To": "replyTo", "Message-ID": "messageId"}.get(key, key.lower())

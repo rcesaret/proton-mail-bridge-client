@@ -40,7 +40,7 @@ A running request finishes before a control action obtains the lock. Dismiss any
 |---|---|
 | `proton_inbox_counts` | Checks stable total and unread counts on INBOX. The upstream sync state remains unknown. |
 | `proton_folders` | Lists mailbox names, flags and available subscription state, up to 500. |
-| `proton_search` | Searches one mailbox with text, sender, subject, date or unread filters. Newest UID first, at most 25 results. Copy all three nextPage fields into the next call with the same filters, even for empty partial pages. Dates use IMAP internal dates with inclusive since and exclusive before. |
+| `proton_search` | Searches one mailbox with text, sender, subject, date, unread or starred filters. Newest UID first, at most 25 results. Copy all three nextPage fields into the next call with the same filters, even for empty partial pages. Dates use IMAP internal dates with inclusive since and exclusive before. |
 | `proton_read` | Returns bounded headers, up to 8,000 characters of inline text and up to 50 attachment descriptions. No attachment downloads or remote image loads. Use `readOnly: true` to preserve unread status even if another client turns on markReadOnOpen. |
 | `proton_draft` | Appends a new plain-text draft in Drafts. Each successful call creates a new message. |
 | `proton_send` | Shows the full outgoing text and all recipients locally before a single SMTP submission. An accepted submission does not prove recipient delivery. |
@@ -49,6 +49,8 @@ A running request finishes before a control action obtains the lock. Dismiss any
 | `proton_purge` | Requests permanent deletion of one selected Trash UID after separate local review. The connector only verifies absence in Trash. Other labels can affect retention. |
 | `proton_settings` | Reports local connector preferences and confirmation requirements. |
 | `proton_configure` | Change defaultFolder, pageSize (1 to 25), or markReadOnOpen. These preferences apply to both clients. |
+
+Check `starredFilter` in proton_settings before relying on star metadata. When true, proton_read and each proton_search result report both starred and unread. Use starred=true to find flagged messages or starred=false for unflagged messages. Keep the same filters on subsequent pages. A missing field means that the state is unknown. An older installed worker may need Refresh. Check omissions, header truncation and attachment truncation independently.
 
 A first search may omit the folder. Every continuation requires the original `folder`, `uidValidity` and `beforeUid`. The response bundles them as `nextPage`. Keep the same filters. For example, if an unread search returns `{"folder":"INBOX","uidValidity":7,"beforeUid":45}` in `nextPage`, pass `{"folder":"INBOX","uidValidity":7,"beforeUid":45,"unread":true}` to the next search. Stop when `nextPage` is null. Earlier clients passing only `nextBeforeUid` must switch to the three fields. A change to shared defaults cannot redirect this continuation. A UIDVALIDITY change invalidates previous identifiers. Discard the stale results and search again before acting. An interrupted change can have an unknown outcome, so check the current state before proposing another action.
 
@@ -73,7 +75,7 @@ Run the offline suite with Node 24, Python 3.12+ and OpenSSL. From this package 
 
 These two checks verify discovery without model turns or tool calls. Replace `--mail-discover` with `--mail-counts` to issue exactly one live, read-only INBOX count through native Codex. No discovery check certifies live writes. Validate write behavior only on explicitly designated test mail. Never publish actual counts, mailbox names, messages, console screenshots, private credentials, or client logs in the repository.
 
-For read-only work, require `readOnlyOverride: true` in the result of `proton_settings` and pass `readOnly: true` to `proton_read`. The worker makes that decision within the same serialized request as the message fetch. If the capability is missing, review the checkout and run Refresh to update the installed copy. Do not retry a failed read with the flag removed.
+For read-only message retrieval with proton_read, require `readOnlyOverride: true` in the result of `proton_settings` and pass `readOnly: true` to `proton_read`. The worker makes that decision within the same serialized request as the message fetch. If the capability is missing, review the checkout and run Refresh to update the installed copy. Do not retry a failed read with the flag removed.
 
 An optional local verification reads one recent unread message and checks the same mailbox, UIDVALIDITY, UID and headers against its search result. It verifies that the message is still unread and outputs only pass indicators or a failure stage. No subject, body, sender or identifier is printed or written to disk by this check. Run it only when you intend to inspect a live message.
 
