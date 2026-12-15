@@ -154,7 +154,6 @@ export function createSession(options={}) {
     coverage.segmentExamined=coverage.examined
     coverage.segmentMatches=batch.length
     coverage.moreRanges=!!next
-    coverage.budgetExhausted=remaining===0
     if(prior){
       // Aggregates and cost summaries replace prior results. Keep the first
       // observation time so waiting between scans cannot close an open window.
@@ -171,6 +170,12 @@ export function createSession(options={}) {
       coverage:{...coverage},matches:mode==='list'?null:matches,expires,expiresMono} : null
     if(mode!=='list') coverage.continuation=retain(state)
     return {matches,coverage,state,expires,expiresMono}
+  }
+  // Coverage is cumulative and is repeated on a cached page. The debit and
+  // session balance describe this invocation, including interleaved scans.
+  function budget(coverage,cached=false){
+    return {budgetExhausted:remaining===0,metadataRemaining:remaining,
+      metadataChargedThisCall:cached?0:coverage.segmentExamined}
   }
   function list(args){
     let page
@@ -197,7 +202,7 @@ export function createSession(options={}) {
       try { history.add(rows); historyUpdatedAt=page.coverage.asOf }
       catch { history.close(); history=null }
     }
-    return {untrusted:true,...page.coverage,budgetExhausted:remaining===0,rows,cursor,continuation,
+    return {untrusted:true,...page.coverage,...budget(page.coverage,!!args.cursor),rows,cursor,continuation,
       returned:rows.length,hasMore:!!(cursor||continuation),
       ordering:page.coverage.complete && page.coverage.segment===1
         ? 'received-descending' : 'received-descending-within-segment'}
@@ -318,9 +323,9 @@ export function createSession(options={}) {
         const rows=matches.map(({uid,...row})=>({from:'',subject:'',size:0,...row,handle:String(uid)}))
         const result=analyze(rows,{complete:coverage.complete})
         const {total,unread,daily,zone}=result
-        if(count) return {...coverage,total,unread,daily,zone}
+        if(count) return {...coverage,...budget(coverage),total,unread,daily,zone}
         const comparison=currentStart ? compareWindows(rows,{currentStart,days,complete:coverage.complete,asOf:coverage.asOf}):undefined
-        return {...result,...coverage,...(comparison?{comparison}:{})}
+        return {...result,...coverage,...budget(coverage),...(comparison?{comparison}:{})}
       }
       case 'mail_read_text':
       case 'mail_extract': {

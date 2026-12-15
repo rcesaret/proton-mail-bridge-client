@@ -39,6 +39,8 @@ test('new project pins the same synthetic metadata server for Claude Desktop Cod
     'enabled_tools = ["mail_status", "mail_list", "mail_count"]',
   ])
   assert.match(read('README.md'), /Stop unless simulated is true/)
+  assert.match(read('README.md'), /metadataChargedThisCall and metadataRemaining/)
+  assert.match(read('README.md'), /host may retain tool inputs/)
   const before = read('.mcp.json')
   assert.equal(run(root, path), 1)
   assert.equal(read('.mcp.json'), before)

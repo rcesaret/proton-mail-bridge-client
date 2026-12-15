@@ -83,12 +83,14 @@ try{
   assert.deepEqual([s.simulated,s.profile,s.scope,s.bodyReadsRemaining],[true,'metadata','Review',0])
   const a=await invoke('mail_count')
   assert.deepEqual([a.total,a.unread,a.upstreamSync],[6,4,'unknown'])
+  assert.deepEqual([a.metadataChargedThisCall,a.metadataRemaining],[6,s.metadataRemaining-6])
   let cursor=null
   const agenda=[]
   const seen=new Set()
   for(let page=0;page<3;page++){
     const r=await invoke('mail_list',cursor?{cursor}:{limit:2})
     assert(r.complete && r.rows.length===2)
+    assert.deepEqual([r.metadataChargedThisCall,r.metadataRemaining],[page===0?6:0,s.metadataRemaining-12])
     cursor=r.cursor
     if(page<2) assert(typeof cursor==='string' && cursor.length>0)
     for(const row of r.rows){
@@ -98,8 +100,11 @@ try{
     }
   }
   assert.deepEqual([seen.size,agenda,cursor],[6,['Agenda for Friday','Older imported agenda'],null])
+  const filtered=await invoke('mail_count',{subjectContains:'agenda',unread:true})
+  assert.deepEqual([filtered.total,filtered.unread,filtered.metadataChargedThisCall],[1,1,6])
   const before=(await invoke('mail_status')).metadataRemaining
-  assert.equal(before,s.metadataRemaining-12)
+  assert.equal(before,s.metadataRemaining-18)
+  assert.equal(before,filtered.metadataRemaining)
   const bad=await call('mcpServer/tool/call',{threadId,server,tool:'mail_list',arguments:{since:'2026-02-29T00:00:00Z'}})
   assert(bad.isError && /calendar/i.test(bad.content[0].text))
   assert.equal((await invoke('mail_status')).metadataRemaining,before)

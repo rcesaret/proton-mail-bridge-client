@@ -38,9 +38,22 @@ node scripts/setup-project.mjs (Join-Path $HOME 'Proton-Reader')
 
 1. In [Claude Desktop](https://code.claude.com/docs/en/desktop), select **Code**, start a **New session**, choose **Local** on Windows and open the new folder. Check the folder name before submitting a prompt. Review any project and `proton_sample` prompts yourself. Desktop discovers the folder's `.mcp.json`. A different Claude executable on PATH can have a different version, configuration and sign-in state.
 2. Open that same folder as the project in [Codex](https://developers.openai.com/codex/mcp). Project configuration in `.codex/config.toml` requires a trusted project. If the server is absent, first check the working folder and trust status. Reopen a fresh session after configuration changes.
-3. Run the prompt from the generated README separately in each host. A pass requires the actual `mail_status`, `mail_count` and `mail_list` calls. The sample has six unique entries, four unread and three pages of two. Both “Agenda for Friday” and “Older imported agenda” must appear. No body access is available. Upstream synchronization remains unknown. Stop on a different scope, profile or simulation flag.
+3. Run the prompt from the generated README separately in each host. A pass requires the actual `mail_status`, `mail_count` and `mail_list` calls. The sample has six unique entries, four unread and three pages of two. Both “Agenda for Friday” and “Older imported agenda” must appear. Only the Friday item matches the unread agenda query. A sequential count, three pages and filtered count charge 6, 6, 0, 0 and 6 records. The balance falls from 500 to 482. The two status calls are free. No body access is available. Upstream synchronization remains unknown. Stop on a different scope, profile or simulation flag.
 
 A project configuration limits where this sample is discovered. Other tools, host history, model processing and local access remain subject to the host's own settings. Do not expose private mail. Recreate the project at a new path if the repository or Node installation moves.
+
+### Check the Desktop-managed Claude Code executable without a window
+
+On Windows, use the [Claude connection check](scripts/claude-check.mjs) with two explicit, trusted absolute paths. Set `$desktopCode` to the verified `claude.exe` under the Desktop-managed version directory in `%APPDATA%\Claude\claude-code`. Set `$agentSdk` to an installed `@anthropic-ai/claude-agent-sdk` package directory. Review the executable publisher and location when Desktop updates.
+
+```powershell
+Get-AuthenticodeSignature -LiteralPath $desktopCode
+node scripts/claude-check.mjs $desktopCode $agentSdk
+```
+
+The check asks the [Anthropic Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript) to use that executable. It checks the resolved path, uses a disposable profile and provides only the synthetic metadata server. It verifies the connected reader name, version and exact three tools without submitting a prompt, calling tools, opening the GUI or changing trusted projects. No download is performed. Missing components or a different binary layout cause an error.
+
+This isolates server discovery. A native `auth status` check in a terminal and the [Desktop Code tab](https://code.claude.com/docs/en/desktop) can have different sign-in and permission states. For a real model evaluation use the generated prompt in a fresh authorized local session. Never copy sign-in tokens. Host transcripts may include raw tool inputs, headers and results even after the reader process exits.
 
 ### Optional Codex host diagnostic
 
@@ -114,6 +127,8 @@ args = ["C:/path/to/proton-mail-bridge-client/packages/bridge-reader/src/stdio.m
 For an optional integration test, pass the directory of a trusted, already installed `@modelcontextprotocol/sdk` package to `node scripts/sdk-check.mjs <sdk-directory>`. The check launches three stdio clients and checks isolation and permission denial. It has been tested with SDK 1.29.0. This is distinct from actual Codex or Claude account integration.
 
 ## Handling partial observations
+
+Successful `mail_list`, `mail_count` and `mail_analyze` responses report `metadataChargedThisCall` in inspected records and `metadataRemaining` for the whole session. A cursor drains cached rows at zero new cost. A continuation can charge for new inspections, even when none match. Coverage fields such as `examined` and `bytesCharged` are repeated on cached pages and cumulative across segments. Do not sum them across calls. After an error, use `mail_status` to reconcile the balance. Calendar validation happens before inspection, but an error during projection can spend budget.
 
 For each call, inspect `complete`, `limitReason`, `omitted`, `upstreamSync` and `budgetExhausted`. Do not infer an empty inbox, a closed period or a complete historical record from a zero count.
 

@@ -11,6 +11,36 @@ function open(t,rows,options={}){
   return {box,call:session.call}
 }
 
+test('report the record debit for this call and the live balance on cached pages',t=>{
+  const {call}=open(t,synth(6))
+  function verify(name,args,charged,balance){
+    const result=call(name,args)
+    assert.equal(result.metadataChargedThisCall,charged)
+    assert.equal(result.metadataRemaining,balance)
+    assert.equal(call('mail_status').metadataRemaining,balance)
+    return result
+  }
+  assert.throws(()=>call('mail_list',{since:'2026-02-29T00:00:00Z'}))
+  assert.equal(call('mail_status').metadataRemaining,500)
+  verify('mail_count',{},6,494)
+  const first=verify('mail_list',{limit:2},6,488)
+  // Inspect another query while a page token is outstanding. Even a miss costs inspections.
+  assert.equal(verify('mail_count',{subjectContains:'no match'},6,482).total,0)
+  const second=verify('mail_list',{cursor:first.cursor},0,482)
+  assert.equal(second.bytesCharged,first.bytesCharged)
+  assert.equal(verify('mail_list',{cursor:second.cursor},0,482).cursor,null)
+})
+
+test('each continuation reports only new inspections alongside cumulative coverage',t=>{
+  for(const mode of ['mail_list','mail_count','mail_analyze']){
+    const {call}=open(t,synth(251))
+    const a=call(mode,{subjectContains:'no match'})
+    const b=call(mode,{continuation:a.continuation})
+    assert.deepEqual([a.metadataChargedThisCall,a.metadataRemaining,a.examined],[250,250,250])
+    assert.deepEqual([b.metadataChargedThisCall,b.metadataRemaining,b.examined],[1,249,251])
+  }
+})
+
 test('resume the 251st match with original filters, even if no earlier match was buffered',t=>{
   const rows=synth(251)
   rows[0].receivedAt='2026-12-01T00:00:00Z'

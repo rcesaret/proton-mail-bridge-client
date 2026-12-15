@@ -2,7 +2,7 @@
 
 **Baseline** · upstream `c081b3d166732bbad9714f98b0e704cd6b770ddc` · isolated Node 24.22.1 · Windows · no runtime package dependencies
 
-**0.2.0 result** · 215 automated tests passed, 0 failed, 0 skipped. The optional MCP SDK exercise also passed. Run the [commands in the README](README.md) from this package. All messages, decisions and outcomes are simulated.
+**0.2.0 result** · 219 automated tests passed, 0 failed, 0 skipped. The optional MCP SDK exercise also passed. Run the [commands in the README](README.md) from this package. Mail data and mailbox effects are simulated. The host observations below come from installed clients.
 
 ## Corrections and evaluation limits
 
@@ -43,11 +43,33 @@ The scenario asks two MCP sessions to find the same two requests, extracts the e
 
 The earlier [agent evaluation revision](https://github.com/rcesaret/proton-mail-bridge-client/tree/b0fae1b70fe360347c4c8edf2cf9ba24be808036/packages/bridge-reader) passed 164 cases. [Project setup tests](test/setup-project.test.mjs) check paths with spaces, matching configurations for both hosts, invalid destinations and refusal to overwrite. A CLI OAuth failure on a separately installed Claude binary is inconclusive for the Code tab in Claude Desktop. Test Desktop through its own local session. A generated file alone does not establish that a client loaded it.
 
-[Failure tests](test/codex-check.test.mjs) check rejection of relative executables and cleanup after launch failure without printing the missing path. The [repeatable host diagnostic](scripts/codex-check.mjs) passed with an isolated Windows Codex 0.156.1 app-server. Two additional fresh app-server processes opened the same generated project in a disposable writable Codex home. Each reported the connected reader at 0.2.0 with exactly three metadata tools. Each returned six distinct handles over three pages, four unread, two agenda subjects, zero body reads available and unknown upstream sync. Both rejected an impossible calendar date with the remaining metadata budget unchanged. Only this temporary home trusted the project for the diagnostic. These runs exercise the host tool path without model inference. In a separate check, two independent MCP SDK clients used the exact generated Claude launch command and arguments in the project directory. Both returned the expected metadata, rejected the unavailable body tool and issued different session handles. A Desktop Code session with recorded calls is still required to validate the second host.
+[Failure tests](test/codex-check.test.mjs) check rejection of relative executables and cleanup after launch failure without printing the missing path. The [repeatable host diagnostic](scripts/codex-check.mjs) passed with an isolated Windows Codex 0.156.1 app-server. Two additional fresh app-server processes opened the same generated project in a disposable writable Codex home. Each reported the connected reader at 0.2.0 with exactly three metadata tools. Each returned six distinct handles over three pages, four unread, two agenda subjects, zero body reads available and unknown upstream sync. Both rejected an impossible calendar date with the remaining metadata budget unchanged. Only this temporary home trusted the project for the diagnostic. These runs exercise the host tool path without model inference. In a separate check, two independent MCP SDK clients used the exact generated Claude launch command and arguments in the project directory. Both returned the expected metadata, rejected the unavailable body tool and issued different session handles. The interactive and headless checks below exercised the Desktop-managed runtime separately.
 
 [Read-only connection tests](test/bridge-connection.test.mjs) add 44 cases using disposable certificates, fake credentials and a loopback fixture. They exercise TLS and STARTTLS, refusal before credential retrieval, read-only mailbox selection, bounded and zero-width UID checks, response validation, rechecks and logout. The adapter rejects unsupported protocol forms, including many legitimate mailbox names. A complete UID range says nothing about how far a Bridge has synchronized. No live baseline, mail body, message flag change, SMTP submission or certificate enrollment is part of this check.
 
 [Three monitor integration cases](test/bridge-monitor.test.mjs) connect a fixture-only collector to the checkpoint code. They cover restart at the 250-position boundary, frozen coverage, replay and acknowledgment, a zero-width interval, conflicting observations and a deferred initial baseline. Synchronization readiness is an independent simulated input. A real collector needs separate evidence that the initial import has ended, because historical mail can receive new UIDs.
+
+### Claude host evidence and budget accounting
+
+Three local sessions ran in Claude Desktop Code on Windows using the project configuration. All three returned six distinct metadata entries, four unread and two agenda subjects over three pages. The first session used built-in tool discovery to load the sample server. The revised operator prompt explicitly permits this narrow discovery step. The second session rejected an impossible date without spending records and counted one unread agenda entry. A separate final status request established the remaining balance. The old response fields did not distinguish new charges from cached reads clearly enough to attribute the cost per call.
+
+The revised [reader session](src/session.mjs) reports both an invocation debit and the current balance. In the third session the actual tool results gave the following sequence.
+
+| Reader call | Records charged | Records remaining |
+|---|---:|---:|
+| Opening status | 0 | 500 |
+| Count all | 6 | 494 |
+| First list page | 6 | 488 |
+| Second list page | 0 | 488 |
+| Third list page | 0 | 488 |
+| Count unread agenda matches | 6 | 482 |
+| Closing status | 0 | 482 |
+
+The model correctly reconciled the 18 inspections and reported no body access and unknown upstream sync. Its prose said six calls even though its table and the recorded results showed seven. Only the two status calls provided the full profile and capability flags. Score the underlying results separately from the narrative. No separate agent framework was needed. [Regression tests](test/resume.test.mjs) cover interleaved queries, repeated cached coverage and bounded continuation scans.
+
+The [optional headless diagnostic](scripts/claude-check.mjs) passed with the Desktop-managed Claude Code 2.1.345 executable and Claude Agent SDK 0.2.96. It checked the identity and three metadata tools through a supplied configuration with a disposable profile. It did not test automatic project approval, account sign-in, tool execution or inference. A standalone launch of that same executable reported no signed-in CLI account and a pending project approval, despite successful Desktop sessions. Keep this distinction when interpreting results. The [negative cases](test/claude-check.test.mjs) run without Claude or its SDK installed.
+
+The Desktop host retained synthetic tool inputs and outputs in its session history. No prompt history, raw results, account identifiers, credentials or local installation paths from that run are included here. Before any real mail use, evaluate host retention, installed hooks and what could reach the model.
 
 ### Bridge 3.27.2 source compatibility
 
