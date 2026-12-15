@@ -79,7 +79,7 @@ export function endpoint(server) {
   return { host, port:server.port }
 }
 
-export async function startFixture(t, { mode='starttls', variant='mixed', wrongName=false }={}) {
+export async function startFixture(t, { mode='starttls', variant='mixed', wrongName=false, inspection }={}) {
   const identity = certificate(wrongName ? '127.0.0.2' : host)
   const mail = multipart(variant)
   const sockets = new Set()
@@ -95,7 +95,10 @@ export async function startFixture(t, { mode='starttls', variant='mixed', wrongN
   })
   function onReady(socket) {
     let authenticated = false, examined = false, buffer = ''
-    const line = text => socket.write(text + CRLF)
+    const fold = text => inspection?.lowercase
+      ? text.replace(/^(\*|[A-Z]\d+) (.*)$/,(_,tag,rest)=>tag+' '+rest.toLowerCase())
+      : text
+    const line = text => socket.write(fold(text) + CRLF)
     const literal = (prefix,bytes) => {
       line(prefix + ' {' + bytes.length + '}')
       socket.write(bytes)
@@ -113,6 +116,10 @@ export async function startFixture(t, { mode='starttls', variant='mixed', wrongN
       if (auth) state.authAttempts++
       state.commands.push(auth ? 'LOGIN [redacted]' : request)
       const deny = () => line(tag + ' BAD outside fixture contract')
+      if (inspection?.plainGreeting && request === 'CAPABILITY' && !socket.encrypted) {
+        line('* CAPABILITY IMAP4rev1 STARTTLS')
+        return line(tag + ' OK done')
+      }
       if (request === 'STARTTLS' && !socket.encrypted && mode !== 'missing') {
         if (mode === 'refused') return line(tag + ' NO upgrade refused')
         line(tag + ' OK negotiate')
@@ -123,16 +130,29 @@ export async function startFixture(t, { mode='starttls', variant='mixed', wrongN
         return
       }
       if (!socket.encrypted) return deny()
+      if (request==='CAPABILITY' && !authenticated) {
+        if (inspection?.encryptedCapability) return inspection.encryptedCapability({tag,line})
+        line('* CAPABILITY IMAP4rev1 AUTH=PLAIN')
+        return line(tag+' OK done')
+      }
       if (auth && !authenticated && request === 'LOGIN "fixture@example.invalid" "synthetic-only"') {
         state.logins++
         authenticated = true
       } else if (!authenticated) return deny()
       else if (request === 'EXAMINE "Review"') {
+        if (inspection) {
+          const recheck=examined
+          examined=true
+          return inspection.examine({tag,recheck,line})
+        }
         examined = true
         line('* 2 EXISTS')
         line('* OK [UIDVALIDITY 100] stable')
         return line(tag + ' OK [READ-ONLY] examined')
       } else if (!examined) return deny()
+      else if (inspection && request.startsWith('UID SEARCH UID ')) {
+        return inspection.search({tag,request,line})
+      }
       else if (request === 'UID SEARCH UNSEEN') line('* SEARCH 41')
       else if (request === 'UID FETCH 41:42 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)]<0.1024>)') {
         const sizes = [mail.size, Buffer.byteLength(decoy + 'UNSELECTED_CANARY')]
@@ -145,8 +165,8 @@ export async function startFixture(t, { mode='starttls', variant='mixed', wrongN
       } else if (request === 'UID FETCH 41 (UID BODYSTRUCTURE)') {
         line('* 1 FETCH (UID 41 BODYSTRUCTURE ' + mail.structure + ')')
       } else if (request === 'LOGOUT') {
-        line('* BYE')
-        return socket.end(tag + ' OK bye' + CRLF)
+        for(let i=0;i<(inspection?.byes??1);i++) line('* BYE')
+        return socket.end(fold(tag + ' OK bye') + CRLF)
       } else {
         const section = /^UID FETCH 41 \(UID BODY\.PEEK\[(\d+)\]<0\.(\d+)>\)$/.exec(request)
         if (!section) return deny()
@@ -158,7 +178,8 @@ export async function startFixture(t, { mode='starttls', variant='mixed', wrongN
     }
     socket.on('error', () => {})
     socket.on('data', read)
-    line('* OK [CAPABILITY IMAP4rev1' + (mode === 'missing' || implicit ? '' : ' STARTTLS') + '] ready')
+    if (inspection?.plainGreeting) line('* OK IMAP ready')
+    else if (!inspection?.stall) line('* OK [CAPABILITY IMAP4rev1' + (mode === 'missing' || implicit ? '' : ' STARTTLS') + '] ready')
   }
   listener.listen(0,host)
   await once(listener,'listening')

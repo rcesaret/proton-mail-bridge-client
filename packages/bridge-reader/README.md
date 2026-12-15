@@ -28,6 +28,20 @@ node --test "test/*.test.mjs"
 - The monitor demonstration starts with three items, simulates a disconnect and a partial result, then restarts its worker twice, including after saving an undelivered count. It reports 32 newly observed messages, zero on replay and a reset on UIDVALIDITY change. It uses a temporary checkpoint and exits. It does not install a scheduled task.
 - The review demo requires a terminal. Choose a sample action, verify the full record and type the requested phrase to apply it to the in-memory sample. Any other response rejects it. An approved label, move or read-state change offers one undo. A simulated send only appends to a local array.
 
+## One local project for Claude Desktop Code and Codex
+
+From this package, run the command below with a new absolute directory under an existing parent. Use a local path outside other projects. The script checks the sample identity, refuses existing destinations and writes only a guide and the two project configurations. Review them before use. Both clients launch the same absolute Node executable and reader script in separate processes. No credentials, global settings, project trust or scheduled jobs are added.
+
+```powershell
+node scripts/setup-project.mjs (Join-Path $HOME 'Proton-Reader')
+```
+
+1. In [Claude Desktop](https://code.claude.com/docs/en/desktop), select **Code**, start a **New session**, choose **Local** on Windows and open the new folder. Check the folder name before submitting a prompt. Review any project and `proton_sample` prompts yourself. Desktop discovers the folder's `.mcp.json`. A different Claude executable on PATH can have a different version, configuration and sign-in state.
+2. Open that same folder as the project in [Codex](https://developers.openai.com/codex/mcp). Project configuration in `.codex/config.toml` requires a trusted project. If the server is absent, first check the working folder and trust status. Reopen a fresh session after configuration changes.
+3. Run the prompt from the generated README separately in each host. A pass requires the actual `mail_status`, `mail_count` and `mail_list` calls. The sample has six unique entries, four unread and three pages of two. Both “Agenda for Friday” and “Older imported agenda” must appear. No body access is available. Upstream synchronization remains unknown. Stop on a different scope, profile or simulation flag.
+
+A project configuration limits where this sample is discovered. Other tools, host history, model processing and local access remain subject to the host's own settings. Do not expose private mail. Recreate the project at a new path if the repository or Node installation moves.
+
 ## Capability matrix
 
 All ten capabilities have **P0 priority**. The right column describes remaining prerequisites for use with real mail.
@@ -114,6 +128,6 @@ The simulated delivery ledger uses schema v2. It rejects incompatible state in p
 
 ## Test boundary and rollback
 
-The MCP session uses [an in-memory mailbox](src/mailbox.mjs). [The wire tests](test/wire.test.mjs) use a narrow, fixture-only adapter for disposable IMAP traffic. They check STARTTLS and implicit TLS, bounded headers, a selected inline MIME section and unchanged flags. No production IMAP adapter is present. The actual host, credential and transport boundary still needs independent validation. See [the test record](VALIDATION.md).
+The MCP session uses [an in-memory mailbox](src/mailbox.mjs). [The wire tests](test/wire.test.mjs) use a narrow, fixture-only adapter for disposable IMAP traffic. They check STARTTLS and implicit TLS, bounded headers, a selected inline MIME section and unchanged flags. A separate [inspection module](src/bridge-connection.mjs) is exercised only against disposable loopback servers. It verifies the certificate chain, IP address, pinned leaf and encrypted capabilities before requesting credentials from its caller. It checks read-only mailbox status, optionally inventories a finite interval of at most 250 UID positions, then logs out. It exposes no CLI or MCP tool, has no credential provider and is never loaded by the sample server. A live account, the actual Bridge certificate and secret isolation remain unverified. See [the test record](VALIDATION.md).
 
 Stop the process to discard the sample and any pending actions. No application registration, global package installation or background service is required. If you added a host configuration, remove only the sample entry. The root project remains subject to its own setup and [MIT license](../../LICENSE).

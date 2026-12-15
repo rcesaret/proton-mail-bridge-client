@@ -2,7 +2,7 @@
 
 **Baseline** · upstream `c081b3d166732bbad9714f98b0e704cd6b770ddc` · isolated Node 24.22.1 · Windows · no runtime package dependencies
 
-**0.2.0 result** · 164 automated tests passed, 0 failed, 0 skipped. The optional MCP SDK exercise also passed. Run the [commands in the README](README.md) from this package. All messages, decisions and outcomes are simulated.
+**0.2.0 result** · 208 automated tests passed, 0 failed, 0 skipped. The optional MCP SDK exercise also passed. Run the [commands in the README](README.md) from this package. All messages, decisions and outcomes are simulated.
 
 ## Corrections and evaluation limits
 
@@ -23,7 +23,7 @@ The [40 synthetic cases](test/support/triage-cases.json) were prepared separatel
 
 Two additional blinded agent evaluations classified the same cases from selected text or from highlights with fallible candidate hints. Each matched all 40 pairs of labels in one run. The cases were short, the labels synthetic and the agents from the same model family. These results cannot establish accuracy for long threads, real mail or other hosts. Keep hints advisory. Check the original text, action owner, changed deadlines and missing Sent coverage. No separate agent framework is required for this exercise.
 
-A Codex agent drove the server through direct stdio and verified the synthetic counts, paged subjects, read limits and recovery from invalid dates. This exercises the tool contract. Native installation and live connector behavior require separate checks.
+A Codex agent drove the server through direct stdio and verified the synthetic counts, paged subjects, read limits and recovery from invalid dates. This exercises the tool contract. The installed Codex app-server was also tested separately below. Live mailbox behavior remains unverified.
 
 ## End-to-end evidence
 
@@ -37,7 +37,17 @@ The scenario asks two MCP sessions to find the same two requests, extracts the e
 | L08–L09 · configuration and organization | [Filter tests](test/filters.test.mjs), [workflow](test/workflow.test.mjs), [acceptance](test/acceptance.test.mjs). Reject ambiguous label destinations, unsupported actions, partial changes and conflicting undo. The limited Sieve preview does not run the Proton rule engine. |
 | L10–L11 · review and delivery | [Review](test/review.test.mjs), [delivery](test/delivery.test.mjs) and [two-client scenario](scripts/scenario.mjs). The model has no decision endpoint. Uncertain and partially accepted requests hold overlapping recipients across process restarts. Ledger protection against deletion, deliberate rollback and power failure is outside this simulation. |
 | W01–W03 · protocol | [20 disposable wire tests](test/wire.test.mjs). Mandatory STARTTLS or implicit TLS, wrong trust, changed leaf, wrong IP and simulated expiry before login. Folded UTF-8 subjects, restricted headers, one selected multipart section, eight refusal cases. Test grammar only. Production ImapFlow, Bridge and real certificate provisioning have not been tested. |
-| H01–H02 · hosts | [MCP SDK check](scripts/sdk-check.mjs) with SDK 1.29.0 and three independent stdio clients. The lab denies foreign handles and model approval attempts. Actual Codex, ChatGPT Desktop and Claude hosts, their transcripts, Windows identities and access to unrelated tools remain untested. |
+| H01–H02 · hosts | [MCP SDK check](scripts/sdk-check.mjs) with SDK 1.29.0 and three independent stdio clients. The lab denies foreign handles and model approval attempts. A Windows Codex app-server check exercised the native host API in an isolated writable home. This does not test a signed-in model turn, the default profile, ChatGPT Desktop, or access through other tools. |
+
+## Host setup and transport checks
+
+The previous revision passed 164 cases. [Project setup tests](test/setup-project.test.mjs) check paths with spaces, matching configurations for both hosts, invalid destinations and refusal to overwrite. A CLI OAuth failure on a separately installed Claude binary is inconclusive for the Code tab in Claude Desktop. Test Desktop through its own local session. A generated file alone does not establish that a client loaded it.
+
+Two fresh Windows Codex 0.156.1 app-server processes opened the same generated project in a disposable writable Codex home. Each reported the connected reader at 0.2.0 with exactly three metadata tools. Each returned six distinct handles over three pages, four unread, two agenda subjects, zero body reads available and unknown upstream sync. Both rejected an impossible calendar date with the remaining metadata budget unchanged. Only this temporary home trusted the project for the diagnostic. These runs exercise the host tool path without model inference. A Desktop Code session with recorded calls is still required to validate the second host.
+
+[Read-only connection tests](test/bridge-connection.test.mjs) add 39 cases using disposable certificates, fake credentials and a loopback fixture. They exercise TLS and STARTTLS, refusal before credential retrieval, read-only mailbox selection, bounded and zero-width UID checks, response validation, rechecks and logout. The adapter rejects unsupported protocol forms, including many legitimate mailbox names. A complete UID range says nothing about how far a Bridge has synchronized. No live baseline, mail body, message flag change, SMTP submission or certificate enrollment is part of this check.
+
+[Three monitor integration cases](test/bridge-monitor.test.mjs) connect a fixture-only collector to the checkpoint code. They cover restart at the 250-position boundary, frozen coverage, replay and acknowledgment, a zero-width interval, conflicting observations and a deferred initial baseline. Synchronization readiness is an independent simulated input. A real collector needs separate evidence that the initial import has ended, because historical mail can receive new UIDs.
 
 ## Original component benchmark and limits
 
