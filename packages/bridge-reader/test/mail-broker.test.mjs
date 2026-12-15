@@ -24,11 +24,16 @@ if(process.platform==='win32')test('Windows owner grants survive restart, requir
     rmSync(root,{recursive:true,force:true,maxRetries:4})
   })
   async function start(){
-    server=spawn(ps,[...args,'Start'],{env:{...process.env,PSModulePath:undefined},windowsHide:true,timeout:90000,stdio:['ignore','ignore','pipe']})
+    assert.ok(!existsSync(desc),'Previous owner left a stale descriptor')
+    server=spawn(ps,[...args,'Start'],{env:{...process.env,PSModulePath:undefined},windowsHide:true,timeout:180000,stdio:['ignore','ignore','pipe']})
     closed=once(server,'close')
     server.stderr.on('data',d=>errors+=d)
-    for(let i=0;i<200 && !existsSync(desc) && server.exitCode===null;i++)await wait(100)
-    assert.ok(existsSync(desc),errors||'No synthetic descriptor')
+    // Cold Windows CI runners can spend over 20 seconds initializing
+    // Windows crypto with the full test suite running concurrently. Keep
+    // the test's cold-start budget separate from request deadlines.
+    const deadline=performance.now()+75000
+    while(performance.now()<deadline && !existsSync(desc) && server.exitCode===null && !server.signalCode)await wait(100)
+    assert.ok(existsSync(desc),errors||'No synthetic descriptor, owner status '+(server.exitCode??server.signalCode??'startup timeout'))
   }
   function mode(change){
     const run=spawnSync(ps,[...args,change],{encoding:'utf8',windowsHide:true,timeout:30000})
