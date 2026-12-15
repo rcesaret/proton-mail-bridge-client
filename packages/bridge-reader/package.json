@@ -1,6 +1,6 @@
 {
   "name": "@rcesaret/bridge-reader-lab",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Offline, scoped Proton Mail agent prototype with synthetic mail and reviewed actions",
   "private": true,
   "type": "module",

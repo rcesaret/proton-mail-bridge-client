@@ -1,3 +1,27 @@
+# Scoped Bridge reader · offline evaluation
+
+> [!IMPORTANT]
+> The [scoped reader](packages/bridge-reader/README.md) lives on the [`local/scoped-reader` branch](https://github.com/rcesaret/proton-mail-bridge-client/tree/local/scoped-reader/packages/bridge-reader). It uses **synthetic mail only**. Leave credentials out of this setup. The root commands, npm package, desktop bundles and Docker images launch the inherited application, which can send real mail when configured.
+
+Use Node.js 24 or later. For a fresh evaluation, run these commands in PowerShell from the directory that will contain the new checkout.
+
+```powershell
+git clone --branch local/scoped-reader --single-branch https://github.com/rcesaret/proton-mail-bridge-client.git scoped-proton-reader
+Set-Location -LiteralPath scoped-proton-reader/packages/bridge-reader
+node --version
+node --test test/identity.test.mjs
+```
+
+Continue only if the identity test passes. For an MCP client, give the absolute Node executable path as the command, then the absolute path of `packages/bridge-reader/src/stdio.mjs` and `metadata` as separate arguments. The default profile is also `metadata`. The server waits for MCP messages on standard input.
+
+Verify that the server identifies itself as `bridge-reader`, reports `simulated: true` and scope `Review` in `mail_status`, and offers exactly `mail_status`, `mail_list` and `mail_count`. Stop on a mismatch. See the [reader guide](packages/bridge-reader/README.md) for the remaining offline tests and [reader CI](.github/workflows/bridge-reader.yml) for the Windows and Linux checks.
+
+---
+
+## Inherited application documentation
+
+The badges, installation steps and permissions below describe the separate upstream application. For the synthetic reader, use the instructions above.
+
 ```
   ____  ____   ___ _____ ___  _   _   __  __    _    ___ _
  |  _ \|  _ \ / _ \_   _/ _ \| \ | | |  \/  |  / \  |_ _| |

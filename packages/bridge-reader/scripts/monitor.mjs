@@ -7,6 +7,8 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { acknowledgeNotice, pollMonitor, readCheckpoint } from '../src/monitor.mjs';
 
+const scope = 'synthetic-inbox';
+
 async function scan(file, stage) {
   if (stage === 1 && (await readCheckpoint(file))?.highUid !== 3) {
     throw new Error('Expected the original complete baseline after restart');
@@ -17,9 +19,9 @@ async function scan(file, stage) {
     await wait(40);
     const { notice, pending, replayed } = await pollMonitor(file, () => {
       if (!uids) throw new Error('Simulated connection loss');
-      return { scope: 'synthetic-inbox', generation, generationAfter: generation,
+      return { scope, generation, generationAfter: generation, coverage: 'full',
         uids, complete, at: new Date().toISOString() };
-    });
+    }, { scope });
     if (stage === 1) {
       // Simulate stopping between atomic commit and first delivery.
       if (!pending || replayed) throw new Error('Missing new durable count');
@@ -35,7 +37,7 @@ async function scan(file, stage) {
     });
     if (pending) {
       await accepted;
-      if (!await acknowledgeNotice(file, pending.key)) throw new Error('Acknowledgment failed');
+      if (!await acknowledgeNotice(file, pending.key, { scope })) throw new Error('Acknowledgment failed');
     }
   }
   if (stage === 0) {

@@ -44,6 +44,21 @@ export function fixture(rows = samples()) {
       if (matches.length !== 1) throw new Error('Stale handle')
       return matches[0]
     },
+    // One fresh scope selection per page. Track only requested identities,
+    // including duplicate detection. Never retain this map between calls.
+    verifyPage(uids) {
+      if (!uids.length) return
+      const requested = new Set(uids)
+      const seen = new Set()
+      for (const row of box.selected()) {
+        const uid = row.uid
+        if (!requested.has(uid)) continue
+        if (row.account !== SCOPE.account || row.folder !== SCOPE.folder || seen.has(uid))
+          throw new Error('Stale handle')
+        seen.add(uid)
+      }
+      if (seen.size !== uids.length) throw new Error('Stale handle')
+    },
     peek(uid) {
       const row = box.resolve(uid)
       box.trace.push('structure')

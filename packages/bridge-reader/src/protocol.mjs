@@ -4,7 +4,7 @@ const MAX_LINE = 64 * 1024;
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const only = (value, keys) => Object.keys(value).every(k => keys.includes(k));
 const validId = id => Number.isSafeInteger(id) ||
-  (typeof id === "string" && /^[\x21-\x7e]{1,128}$/.test(id));
+  (typeof id === "string" && id.isWellFormed());
 const error = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
 const malformed = () => error(null, -32600, "Invalid request");
 
@@ -46,6 +46,26 @@ async function* frames(input) {
   if (used && !dropping) yield { failure: malformed() };
 }
 
+// Reflect only fixed guidance derived from the requested operation. Neither
+// exception text nor distinctions between unknown, foreign and stale IDs escape.
+function guidance(name, args) {
+  if (name === "mail_read_text" || name === "mail_extract")
+    return "Read unavailable. A current handle and one-use owner selection are required. Check mail_status. Never retry automatically.";
+  if (args.cursor || args.continuation)
+    return "Page unavailable. Use one fresh cursor or continuation alone in its original session and tool. Check the remaining budget.";
+  if (args.currentStart || args.days)
+    return "Comparison unavailable. Check the calendar date, 1 to 31 days and remaining budget. Omit since and before.";
+  if (args.since || args.before)
+    return "Scan unavailable. Check valid calendar dates, UTC ISO timestamps, an increasing interval and the remaining budget.";
+  if (name === "mail_filter_preview")
+    return "Preview unavailable. Check current handles, printable ASCII input and an existing label with no folder conflict.";
+  if (name === "mail_history")
+    return "History unavailable. Check the session index, query and current scope with mail_status.";
+  if (name === "mail_list" || name === "mail_count" || name === "mail_analyze")
+    return "Scan unavailable. Check tool parameters and mail_status. Do not infer zero results.";
+  return "Tool call failed. Check permitted arguments and session availability.";
+}
+
 function dispatcher(session) {
   let state = "new";
   const tools = session.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
@@ -77,7 +97,7 @@ function dispatcher(session) {
       return ok({
         protocolVersion: VERSIONS.includes(protocolVersion) ? protocolVersion : VERSIONS[0],
         capabilities: { tools: {} },
-        serverInfo: { name: "bridge-reader", version: "0.1.0" },
+        serverInfo: { name: "bridge-reader", version: "0.2.0" },
       });
     }
     if (state !== "ready") return error(id, -32002, "Not initialized");
@@ -93,7 +113,7 @@ function dispatcher(session) {
     } catch {
       // Session exceptions may contain private data. Never forward their details.
     }
-    return ok({ isError: true, content: [{ type: "text", text: "Tool call failed." }] });
+    return ok({ isError: true, content: [{ type: "text", text: guidance(name, args) }] });
   };
 }
 

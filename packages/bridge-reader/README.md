@@ -2,12 +2,17 @@
 
 This subdirectory adds a synthetic-mail MCP server and independent tests to [googlarz/proton-mail-bridge-client](https://github.com/googlarz/proton-mail-bridge-client/tree/c081b3d166732bbad9714f98b0e704cd6b770ddc). The fork keeps the upstream application intact. **The commands here never open a personal mailbox or send email.** The application at the repository root has different capabilities and defaults. Run the commands from this directory. Do not add credentials.
 
+## Version 0.2.0
+
+Start with the `metadata` profile. Check `bridge-reader` 0.2.0, `simulated: true`, `Review` scope and exactly three tools before evaluating an agent. The `mail_status.capabilities` object distinguishes connection readiness, remaining metadata, one-use text grants and owner review. The standalone server cannot grant access or deliver messages. See [validation and compatibility](VALIDATION.md) for measured results and changed internal interfaces.
+
 ## Try it
 
 Use Node.js 24 or later. No dependency installation or build step is needed for the lab. The test suite additionally uses OpenSSL (Git for Windows includes it) for disposable certificates. The test fixture listens only on a temporary loopback port.
 
 ```powershell
 Set-Location packages/bridge-reader
+node --test test/identity.test.mjs
 node scripts/demo.mjs
 node scripts/scenario.mjs
 node scripts/scenario.mjs --interactive
@@ -17,7 +22,7 @@ node scripts/review.mjs
 node --test "test/*.test.mjs"
 ```
 
-- The first command after changing directories returns an analysis of six synthetic messages, including four unread, two matching an agenda filter and one matching a Unicode history search. It leaves all proposed actions pending.
+- The identity check launches the reader from an empty directory. The demo returns an analysis of six synthetic messages, including four unread, two matching an agenda filter and one matching a Unicode history search. It leaves all proposed actions pending.
 - The **scenario** uses two independent MCP processes, one approved selection of two texts and a separate parent channel for owner review. It compares two weeks of fictional messages and previews a filter. The default mode scripts decisions for repeatable testing and exercises a lost acknowledgment across a process restart. Use `--interactive` to decide on each of the exact simulated proposals yourself. The scenario never accepts mailbox data or credentials.
 - The **benchmark** reports projected UTF-8 header sizes and median per-call times for 25 and 250 synthetic records. It separates the cost of populating an index from later lookups. See [validation and limitations](VALIDATION.md).
 - The monitor demonstration starts with three items, simulates a disconnect and a partial result, then restarts its worker twice, including after saving an undelivered count. It reports 32 newly observed messages, zero on replay and a reset on UIDVALIDITY change. It uses a temporary checkpoint and exits. It does not install a scheduled task.
@@ -55,7 +60,7 @@ Start `node src/stdio.mjs` with an optional profile. Standard input/output carri
 
 **Text requires one-use selection.** The plain stdio launcher intentionally exposes no owner channel. Its body methods reject all requests without a grant. The scenario is the supported way to exercise selected text and review a proposal through separate channels. Both reading and extracting consume that permission. The model cannot grant it.
 
-For `mail_list` and `mail_count`, optional filters include `from`, `subjectContains`, `unread`, `since` and `before`. A no-filter count uses just UID, receipt time and read state. `mail_analyze` accepts `currentStart` (YYYY-MM-DD) and optional `days` from 1 to 31 to compare contiguous Chicago calendar windows. Do not mix that comparison with timestamp limits. A partial scan suppresses the trend. `mail_propose_message` accepts an optional `replyToHandle` linking the source and its address to the review. No automatic quoted history is included.
+For `mail_list` and `mail_count`, optional filters include `from`, `subjectContains`, `unread`, `since` and `before`. A no-filter count uses just UID, receipt time and read state. `mail_analyze` accepts `currentStart` (YYYY-MM-DD) and optional `days` from 1 to 31 to compare contiguous Chicago calendar windows. Do not mix that comparison with timestamp limits. A partial scan or a Chicago calendar window which has not ended suppresses the trend. Check `comparison.complete` separately from scan completion. `mail_propose_message` accepts an optional `replyToHandle` linking the source and its address to the review. No automatic quoted history is included.
 
 Sample local host settings follow. Replace both paths with trusted absolute paths. Host configuration is optional. Existing host files should be merged deliberately. These examples contain no secrets.
 
@@ -82,15 +87,30 @@ args = ["C:/path/to/proton-mail-bridge-client/packages/bridge-reader/src/stdio.m
 
 For an optional integration test, pass the directory of a trusted, already installed `@modelcontextprotocol/sdk` package to `node scripts/sdk-check.mjs <sdk-directory>`. The check launches three stdio clients and checks isolation and permission denial. It has been tested with SDK 1.29.0. This is distinct from actual Codex or Claude account integration.
 
+## Handling partial observations
+
+For each call, inspect `complete`, `limitReason`, `omitted`, `upstreamSync` and `budgetExhausted`. Do not infer an empty inbox, a closed period or a complete historical record from a zero count.
+
+1. In `mail_list`, send a returned `cursor` alone to drain buffered rows. After the last page, send any `continuation` alone to the **same tool** to inspect the next bounded range. Both tokens are opaque and single-use. Keep the same session.
+2. Append list rows across segments and sort by receipt time for a combined view. An older UID can have a later receipt date. For `mail_count` and `mail_analyze`, replace prior aggregates with each cumulative result. Never add successive cumulative totals.
+3. If a result is still partial without a token, report the observed scope, reason and uncertainty. Repeating the original query can consume the rest of the budget without increasing coverage.
+4. Use history only for previously listed headers. It has explicit snapshot semantics and a last-listed scan time. A missing history hit cannot rule out mail. Inconsistent membership revokes the session's cached authority. Text evidence is never indexed.
+
 ## Data contract and limits
 
 - Default scope is one synthetic account and its Review folder. The fixtures include another account and another folder with colliding UIDs. No argument can select a different host, account or folder. The executable accepts no production settings.
-- A list page contains 10 records by default and 25 at most. Pass a returned cursor alone. A scan examines at most 250 projected records, 32 finite UID intervals, 256 KiB of projected fields or one second of local scanning and spends from a 500-record session budget. Coverage describes the source scan. A non-null cursor means more matching rows await retrieval. Partial scans have no guarantee of a complete newest-first global ordering.
+- A list page contains 10 records by default and 25 at most. Pass a returned cursor alone. A scan examines at most 250 projected records, 32 finite UID intervals, a 256 KiB projection budget or a one-second local scan budget and spends from a 500-record session budget. An inspection is charged before projection, including failures. A crossing row may be examined again on resumption. `bytesExamined` measures projected data including that row, `bytesCharged` is capped per segment and `bytesRetained` covers matches. Unsafe or unsupported headers produce explicit omissions. Coverage describes the source scan. A non-null cursor means more matching rows await retrieval. Partial scans have no guarantee of a complete newest-first global ordering.
 - Time bounds are ISO UTC with seconds and optional three-digit milliseconds. The start is inclusive and the end exclusive. Grouping uses America/Chicago. IMAP receipt time takes precedence over UID order. Counts concern individual folder entries. They cannot establish a count of unique conversations across labels.
-- Each session allows at most five body requests, including extractions and omissions. Each handle or cursor expires in ten minutes. A different session or changed scope generation invalidates the reference. The optional memory index expires ten minutes after session creation. Listing still works afterward. No durable mail index is created.
+- Each session allows at most five body requests, including extractions and omissions. Each handle, cursor or continuation expires within ten minutes on wall or elapsed time. Replacing a selection clears previous grants even if the new selection fails. A different session or changed scope generation invalidates the reference. The optional memory index expires ten minutes after session creation. Listing still works afterward. No durable mail index is created.
 - Inline text is limited to 64 KiB encoded and 8,000 returned Unicode code points. HTML, attachments, ambiguous structure and oversized content are omitted. The sample data models MIME parts. No live MIME parser has been certified. English and Spanish highlights and deadline candidates are heuristics. Check original excerpts and any missing Sent history. Mail content is untrusted.
-- Preview recipient addresses are restricted to reserved example domains. Organization targets are a Review label, Archive folder and read/unread flags. Approvals expire in five minutes. The review queue itself is ephemeral. The scenario additionally claims each envelope recipient before simulated acceptance and keeps uncertain or partial claims across worker restarts. It deletes its temporary synthetic ledger when the demonstration ends. There is no general-purpose writer.
+- Preview recipient addresses are restricted to reserved example domains. Organization targets are a Review label, Archive folder and read/unread flags. The agent can see only the Review label. Owner review checks all prior labels. Moves allocate a destination UID, and undo checks for conflicts. Undo restores fixture objects only. Filter previews require printable ASCII subject fragments and unambiguous labels such as Followup. Approvals expire in five minutes. The review queue itself is ephemeral. The scenario additionally claims each envelope recipient before simulated acceptance and keeps uncertain or partial claims across worker restarts. It deletes its temporary synthetic ledger when the demonstration ends. There is no general-purpose writer.
 - Checkpoints record scope and generation hashes, a UID high-water mark and time. Only completed inventory scans advance them. A crash can strand an exclusive lock. Verify its owner stopped before removing a stale lock. The scanner cannot observe mail that disappears between scans. The durable demonstration commits a pending count and key with the checkpoint. The next worker must acknowledge that key before another scan. The sink must suppress repeated deliveries. The on-demand MCP monitor tracks only its own in-memory session.
+
+## Monitor and delivery compatibility
+
+The durable monitor requires `pollMonitor(file, collect, {scope})` and `acknowledgeNotice(file, key, {scope})`. Set the expected account and folder independently of the collector. A complete snapshot needs both generation observations and `coverage: 'full'` for a full inventory. For a bounded collector, call the supplied `rangeFor(generation, upperUid)` and certify every UID in its open-left, closed-right range. The upper bound must be verified for the same generation. The interim `collecting` status carries no arrival claim. The v3 checkpoint stages progress separately. A generation reset starts a new baseline. A pending v2 notice replays with status `replay` and separate freshness. See [executable cases](test/monitor.test.mjs).
+
+The simulated delivery ledger uses schema v2. It rejects incompatible state in place. Never delete a ledger to make a retry work. Fresh review is necessary after a verified refusal. Busy, stale and capacity outcomes are distinguished from uncertain acceptance. The owner-only simulation can reconcile an exact unknown batch with independent confirmation. Partial or unresolved recipients remain held. No MCP operation performs reconciliation. The temporary demo has no production durability guarantee. See [delivery tests](test/delivery.test.mjs).
 
 ## Test boundary and rollback
 

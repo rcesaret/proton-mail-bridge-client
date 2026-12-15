@@ -2,7 +2,28 @@
 
 **Baseline** · upstream `c081b3d166732bbad9714f98b0e704cd6b770ddc` · isolated Node 24.22.1 · Windows · no runtime package dependencies
 
-**Result** · 113 automated tests passed, 0 failed, 0 skipped. The optional MCP SDK exercise also passed. Run the [commands in the README](README.md) from this package. All messages, decisions and outcomes are simulated.
+**0.2.0 result** · 164 automated tests passed, 0 failed, 0 skipped. The optional MCP SDK exercise also passed. Run the [commands in the README](README.md) from this package. All messages, decisions and outcomes are simulated.
+
+## Corrections and evaluation limits
+
+The [first revision](https://github.com/rcesaret/proton-mail-bridge-client/tree/c46cd13a708f98247ad357eee0fd113703026e2a/packages/bridge-reader) passed 113 tests. The expanded suite covers clean-directory launch, resumable scans, elapsed-time expiry, stale selection, destination UID conflicts, distributed monitor state and simulated handoff recovery. Run the package tests from this directory. The root test command targets another program.
+
+| Independent check | Original | Revised |
+|---|---:|---:|
+| Folder traversals for 250 results over 10 pages from 10,000 synthetic messages | 251 | 11 |
+| Median in-process time for those pages | 60.50 ms | 9.57 ms |
+| Outstanding requests detected out of 20 | 8 | 10 |
+| False request candidates | 1 | 1 |
+| Active time limits detected out of 20 | 13 | 16 |
+| False time-limit candidates | 2 | 2 |
+
+The paired timing run used two warm-up pairs followed by eleven measured pairs in alternating order on Windows with Node 24.22.1. Ordered projected fields and the remaining budget matched. The revision's `node scripts/benchmark.mjs` includes a standalone session measurement. Timings depend on load. Neither measurement includes Bridge, host transport or inference. The traversal count is the stable regression check.
+
+The [40 synthetic cases](test/support/triage-cases.json) were prepared separately after the classifier was frozen. Twenty are English and twenty Spanish. Each row contains language, a binary request label, a binary deadline label and text. Deadlines can concern obligations owed by third parties. The [triage test](test/triage.test.mjs) exercises eight five-message sessions with simulated owner selection. All 108 revised excerpts matched their UTF-16 offsets. The test is now a regression set. New accuracy claims require a fresh sample.
+
+Two additional blinded agent evaluations classified the same cases from selected text or from highlights with fallible candidate hints. Each matched all 40 pairs of labels in one run. The cases were short, the labels synthetic and the agents from the same model family. These results cannot establish accuracy for long threads, real mail or other hosts. Keep hints advisory. Check the original text, action owner, changed deadlines and missing Sent coverage. No separate agent framework is required for this exercise.
+
+A Codex agent drove the server through direct stdio and verified the synthetic counts, paged subjects, read limits and recovery from invalid dates. This exercises the tool contract. Native installation and live connector behavior require separate checks.
 
 ## End-to-end evidence
 
@@ -18,7 +39,7 @@ The scenario asks two MCP sessions to find the same two requests, extracts the e
 | W01–W03 · protocol | [20 disposable wire tests](test/wire.test.mjs). Mandatory STARTTLS or implicit TLS, wrong trust, changed leaf, wrong IP and simulated expiry before login. Folded UTF-8 subjects, restricted headers, one selected multipart section, eight refusal cases. Test grammar only. Production ImapFlow, Bridge and real certificate provisioning have not been tested. |
 | H01–H02 · hosts | [MCP SDK check](scripts/sdk-check.mjs) with SDK 1.29.0 and three independent stdio clients. The lab denies foreign handles and model approval attempts. Actual Codex, ChatGPT Desktop and Claude hosts, their transcripts, Windows identities and access to unrelated tools remain untested. |
 
-## Performance and limits
+## Original component benchmark and limits
 
 [Benchmark](scripts/benchmark.mjs) uses five warm-up batches followed by 21 measured batches of eight operations each. Order rotates. Values below are one run on synthetic in-memory records. Bytes are summed UTF-8 JSON fields, excluding array punctuation. They do not measure network payload, peak memory, IMAP speed or total time in an AI client.
 
@@ -27,7 +48,7 @@ The scenario asks two MCP sessions to find the same two requests, extracts the e
 | 25 | 1,491 B | 3,067 B | 0.081 ms | 0.039 ms | 0.006 ms |
 | 250 | 15,142 B | 31,134 B | 1.177 ms | 0.576 ms | 0.049 ms |
 
-At 250 records the reduced count projection used about 51% fewer bytes. A repeated lookup uses only the approved headers already listed. It excludes both the initial listing and population cost. For this workload the in-memory collection is sufficient to explore repeated queries. Its scans are linear. The fixture enumerates selected UIDs before projecting requested fields. An actual transport should read finite intervals against an independently captured UID upper bound and measure total bytes, runtime, cancellation and reconnect behavior.
+At 250 records the reduced count projection used about 51% fewer bytes. A repeated lookup uses only the approved headers already listed. It excludes both the initial listing and population cost. For this workload the in-memory collection is sufficient to explore repeated queries. Its scans are linear. The fixture enumerates selected UIDs before projecting requested fields. Session history also validates scope membership, which the component timing excludes. An actual transport should read finite intervals against an independently captured UID upper bound and measure total bytes, runtime, cancellation and reconnect behavior.
 
 ## Readiness decisions
 

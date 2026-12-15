@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {performance} from 'node:perf_hooks'
 import {createMetadataIndex} from '../src/analysis.mjs'
 import {fixture, message} from '../src/mailbox.mjs'
+import {createSession} from '../src/session.mjs'
 import {scan} from '../src/scan.mjs'
 
 const warmupBatches = 5
@@ -80,14 +81,42 @@ function compare(messages) {
   }
 }
 
+// Measure the complete tool path, including resolution and ten cursor pages.
+// Report time and deterministic scope traversals separately.
+function pages() {
+  const source=Array.from({length:10000},(_,i)=>message(i+1))
+  const timings=[]
+  for(let run=0;run<13;run++){
+    const box=fixture(source)
+    let traversals=0
+    const selected=box.selected
+    box.selected=()=>{traversals++;return selected()}
+    const session=createSession({box})
+    try {
+      const start=performance.now()
+      const result=[session.call('mail_list',{limit:25})]
+      while(result.at(-1).cursor) result.push(session.call('mail_list',{cursor:result.at(-1).cursor}))
+      const ms=performance.now()-start
+      assert.equal(result.length,10)
+      assert.ok(result.at(-1).continuation)
+      assert.equal(new Set(result.flatMap(p=>p.rows.map(r=>r.handle))).size,250)
+      assert.equal(session.call('mail_status').metadataRemaining,250)
+      if(run>=2) timings.push({ms,traversals})
+    } finally {session.close()}
+  }
+  return {messages:source.length,returned:250,pages:10,measuredRuns:timings.length,warmups:2,
+    medianMs:timings.map(t=>t.ms).sort((a,b)=>a-b)[5],
+    maxScopeTraversals:Math.max(...timings.map(t=>t.traversals))}
+}
+
 console.log(JSON.stringify({
   source:'In-memory synthetic fixtures with contiguous UIDs. One in five subjects contains agenda.',
   runtime:process.version, warmupBatches, measuredBatches, callsPerBatch,
-  results:[compare(25), compare(250)],
+  results:[compare(25), compare(250)], sessionPaging:pages(),
   limitations:[
     'Timing is the median batch mean in milliseconds. JIT, garbage collection and machine load affect results.',
     'Bytes sum UTF-8 JSON objects without array punctuation. They are neither process memory nor network traffic.',
-    'This measures local scans, without Bridge, MCP pagination, credentials, message bodies or network latency.',
+    'Session paging includes in-process tool calls. All timings exclude Bridge, stdio, agent inference and network latency.',
     'Index rebuild excludes the initial list. Repeated lookup searches already selected senders and subjects linearly.',
     'The search term appears only in subjects here. Equal hits on these fixtures do not establish live mailbox completeness.',
   ],

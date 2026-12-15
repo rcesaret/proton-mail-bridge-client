@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   build:
+    if: github.repository == 'googlarz/proton-mail-bridge-client'
     strategy:
       fail-fast: false
       matrix:
@@ -54,7 +55,7 @@ jobs:
           if-no-files-found: error
 
   attach:
-    if: github.event_name == 'release'
+    if: github.repository == 'googlarz/proton-mail-bridge-client' && github.event_name == 'release'
     needs: build
     runs-on: ubuntu-latest
     permissions:

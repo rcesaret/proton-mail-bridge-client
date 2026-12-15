@@ -76,7 +76,7 @@ test('batch preflight cannot partially mutate a changed mailbox', async t=>{
   const {digest}=session.review(id)
   box.rows[1].folder='Changed'
   const result=await session.decide(id,{decision:'approve',digest})
-  assert.equal(result.tool.status,'uncertain')
+  assert.equal(result.tool.status,'stale')
   assert.equal(box.rows[0].folder,'Review')
 })
 

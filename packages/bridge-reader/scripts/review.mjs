@@ -58,6 +58,9 @@ export async function runReviewDemo({ session, ask, write }) {
   write('Simulation result')
   write(display(tool))
   if (tool.status === 'uncertain') write('Outcome uncertain. Do not retry.')
+  if (tool.status === 'stale') write('Targets changed. Review a fresh proposal.')
+  if (tool.status === 'refused') write('The simulated receiver refused the whole operation. A new review is required.')
+  if (tool.status === 'busy' || tool.status === 'capacity') write('No handoff. Resolve the queue limit before a new review.')
   if (tool.status === 'applied' && human.result?.undoToken &&
       await ask('Type "undo" to reverse this simulated change or press Enter to keep it > ') === 'undo') {
     const result = await session.undo(human.result.undoToken)

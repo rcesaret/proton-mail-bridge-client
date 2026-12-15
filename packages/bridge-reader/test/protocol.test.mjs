@@ -78,7 +78,7 @@ test("rejects invalid envelopes and unadvertised calls without dispatch or echo"
   let calls = 0;
   const bad = [
     null, [invoke(1)], { ...invoke(1), jsonrpc: "1.0" }, { ...invoke(2), result: "PRIVATE" },
-    ...[null, true, [], {}, 2.2, 2 ** 54, "PRIVATE\n", "PRIVATE".repeat(1000)].map(id => invoke(id)),
+    ...[null, true, [], {}, 2.2, 2 ** 54, "\ud800"].map(id => invoke(id)),
     rpc(3, "resources/list"), rpc(4, "tools/list", { cursor: "PRIVATE" }),
     rpc(5, "tools/call", { name: "constructor" }), rpc(6, "tools/call", { name: "PRIVATE" }),
     rpc(7, "tools/call", { name: "sample", task: {} }), invoke(8, null), invoke(9, []), invoke(10, "PRIVATE"),
@@ -126,4 +126,11 @@ test("broken pipes and input errors stop processing without exposing stream deta
   const broken = new Readable({ read() { this.destroy(new Error("PRIVATE")); } });
   await assert.rejects(serve({ input: broken, output, session }), clean);
   assert.equal(output.listenerCount("error"), 0);
+});
+
+test("JSON-RPC IDs are correlated even with Unicode, whitespace or an empty string", async () => {
+  const ids = ["", "client 42", "méxico", "line\nbreak", "x".repeat(900), -1];
+  const replies = await exchange(ids.map(id => rpc(id, "ping")));
+  assert.deepEqual(replies.map(m => m.id), ids);
+  assert.ok(replies.every(m => m.result && !m.error));
 });

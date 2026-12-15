@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { SCOPE } from "./mailbox.mjs";
+import { foldSearch as fold } from "./analysis.mjs";
 
 const MAX_UID = 0xffff_ffff;
 const check = valid => { if (!valid) throw new TypeError("Invalid or unavailable scan"); };
 const positive = (n, max) => Number.isInteger(n) && n > 0 && n <= max;
-const fold = value => value.normalize("NFC").toLowerCase();
 
 function epoch(value) {
   check(typeof value === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value));
@@ -12,9 +13,17 @@ function epoch(value) {
   return ms;
 }
 
-function field(value, max) {
-  check(typeof value === "string" && value.length <= max && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value));
-  return value;
+// Permit a joiner inside a pictographic sequence, never arbitrary invisible
+// formatting or direction changes. Preserve the original text for display.
+const emojiJoiner = /(?<=\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)\u200D(?=\p{Extended_Pictographic})/gu;
+function safeField(value, max) {
+  return typeof value === "string" && value.length <= max &&
+    !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value.replace(emojiJoiner, ""));
+}
+
+function term(value) {
+  check(safeField(value, 256) && [...value].length <= 128 && value.trim());
+  return fold(value.trim());
 }
 
 function query(args, mode) {
@@ -27,9 +36,8 @@ function query(args, mode) {
   const since = "since" in args ? epoch(args.since) : -Infinity;
   const before = "before" in args ? epoch(args.before) : Infinity;
   check(since < before);
-  const from = "from" in args ? fold(field(args.from, 128)) : null;
-  const subject = "subjectContains" in args ? fold(field(args.subjectContains, 128)) : null;
-  check(from !== "" && subject !== "");
+  const from = "from" in args ? term(args.from) : null;
+  const subject = "subjectContains" in args ? term(args.subjectContains) : null;
   return { since, before, from, subject, unread: args.unread };
 }
 
@@ -41,8 +49,16 @@ function project(row, uid, filter, mode) {
   check(typeof unread === "boolean");
   const minimal = { uid, receivedAt, unread };
   const fields = { ...minimal };
-  if (mode !== "count" || filter.from) fields.from = field(row.from, 512);
-  if (mode !== "count" || filter.subject) fields.subject = field(row.subject, 1024);
+  // Quarantine only unsupported display headers. Never suppress identity,
+  // timestamp, state, transport or unexpected field access failures.
+  if (mode !== "count" || filter.from) {
+    fields.from = row.from;
+    if (!safeField(fields.from, 512)) return null;
+  }
+  if (mode !== "count" || filter.subject) {
+    fields.subject = row.subject;
+    if (!safeField(fields.subject, 1024)) return null;
+  }
   if (mode !== "count") {
     fields.size = row.size;
     check(Number.isSafeInteger(fields.size) && fields.size >= 0);
@@ -51,10 +67,11 @@ function project(row, uid, filter, mode) {
     (filter.unread === undefined || filter.unread === unread) &&
     (!filter.from || fold(fields.from).includes(filter.from)) &&
     (!filter.subject || fold(fields.subject).includes(filter.subject));
-  return {
-    match: hit ? (mode === "count" ? minimal : fields) : null,
-    bytes: Buffer.byteLength(JSON.stringify(fields)),
-  };
+  const match = hit ? (mode === "count" ? minimal : fields) : null;
+  const bytes = Buffer.byteLength(JSON.stringify(fields));
+  const retained = !match ? 0 : mode === "count" && (filter.from || filter.subject)
+    ? Buffer.byteLength(JSON.stringify(minimal)) : bytes;
+  return { match, bytes, retained };
 }
 
 /** Bounded scan of a synthetic snapshot. The fixture exposes its UID inventory
@@ -64,6 +81,7 @@ function project(row, uid, filter, mode) {
 export function scan(box, args = {}, {
   limit = 250, mode = "list", now = Date.now,
   maxIntervals = 32, maxElapsedMs = 1000, maxBytes = 262144,
+  resume = null, onInspect = () => {},
 } = {}) {
   check(["list", "analyze", "count"].includes(mode) && positive(limit, 250) &&
     positive(maxIntervals, 32) && positive(maxElapsedMs, 1000) && positive(maxBytes, 262144));
@@ -71,7 +89,9 @@ export function scan(box, args = {}, {
   const { generation, revision } = box;
   check(typeof generation === "string" && /^[1-9]\d{0,9}$/.test(generation) &&
     Number(generation) <= MAX_UID && Number.isSafeInteger(revision) && revision >= 0);
-  const stable = () => check(box.up === true && box.generation === generation && box.revision === revision);
+  const sourceComplete = box.complete === true;
+  const stable = () => check(box.up === true && box.generation === generation &&
+    box.revision === revision && (box.complete === true) === sourceComplete);
   stable();
   const start = now();
   const monotonic = performance.now();
@@ -100,7 +120,17 @@ export function scan(box, args = {}, {
   }
   stable();
 
-  let intervals = 0, examined = 0, bytesExamined = 0;
+  // A continuation carries no messages or addresses. Verify the captured UID
+  // inventory as well as revision so even an unreported expunge fails closed.
+  const signature = () => createHash("sha256").update(Uint32Array.from(inventory.keys())).digest("hex");
+  const upper = high;
+  if (resume && !limitReason) {
+    check(resume.generation === generation && resume.revision === revision &&
+      resume.upper === upper && resume.signature === signature() &&
+      positive(resume.next, upper) && resume.sourceComplete === sourceComplete);
+    high = resume.next;
+  }
+  let intervals = 0, examined = 0, bytesExamined = 0, bytesRetained = 0, omitted = 0;
   const matches = [];
   // Walk closed, non-overlapping intervals from the captured upper bound.
   // Empty intervals also spend the interval and time budgets.
@@ -110,37 +140,51 @@ export function scan(box, args = {}, {
     if (expired()) { limitReason = "time"; break; }
     const low = Math.max(1, high - (limit - examined) + 1);
     intervals++;
-    for (let uid = high; uid >= low; --uid) {
-      const row = inventory.get(uid);
+    for (; high >= low; --high) {
+      const row = inventory.get(high);
       if (!row) continue;
       if (bytesExamined === maxBytes) { limitReason = "bytes"; break ranges; }
       if (expired()) { limitReason = "time"; break ranges; }
-      const { match, bytes } = project(row, uid, filter, mode);
-      // Even a miss or a record that crosses a budget consumes one inspection.
+      // Spend the inspection before projection, including throws and misses.
+      onInspect();
       examined++;
-      if (bytes > maxBytes - bytesExamined) {
-        bytesExamined = maxBytes;
-        limitReason = "bytes";
-        break ranges;
-      }
+      const projected = project(row, high, filter, mode);
+      if (!projected) { omitted++; continue; }
+      const { match, bytes, retained } = projected;
       bytesExamined += bytes;
+      // Leave the boundary row uncommitted. A resume may inspect it again
+      // (and pay for it again), but never skips it or emits it twice.
+      if (bytesExamined > maxBytes) { limitReason = "bytes"; break ranges; }
       if (expired()) { limitReason = "time"; break ranges; }
+      bytesRetained += retained;
       if (match) matches.push(match);
     }
-    high = low - 1;
   }
   matches.sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt) || b.uid - a.uid);
   if (expired() && !limitReason) limitReason = "time";
   stable();
+  // Only issue resumable state after a full UID inventory and real progress.
+  // The in-memory inventory can certify empty gaps even between distant UIDs.
+  let next = null;
+  if (limitReason && examined && high > 0 && high < (resume?.next ?? upper)) {
+    let floor = 0;
+    for (const uid of inventory.keys()) if (uid <= high && uid > floor) floor = uid;
+    if (floor) next = { next: floor, upper, generation, revision, signature: signature(), sourceComplete };
+    else if (limitReason === "intervals" || limitReason === "records") limitReason = null;
+  }
+  if (expired() && !limitReason) limitReason = "time";
   const rangeExhausted = !limitReason;
-  if (!limitReason && box.complete !== true) limitReason = "source-incomplete";
+  if (!limitReason && !sourceComplete) limitReason = "source-incomplete";
+  if (!limitReason && omitted) limitReason = "unsupported-header";
+  stable();
   return {
-    matches,
+    matches, next,
     coverage: {
       complete: !limitReason, rangeExhausted, upstreamSync: "unknown", limitReason,
       scope: SCOPE.folder, zone: "America/Chicago", asOf: new Date(at).toISOString(),
       since: args.since ?? null, before: args.before ?? null,
-      examined, matchesObserved: matches.length, intervals, bytesExamined, elapsedMs,
+      examined, matchesObserved: matches.length, intervals, omitted, elapsedMs,
+      bytesExamined, bytesRetained, bytesCharged: Math.min(bytesExamined, maxBytes),
     },
   };
 }

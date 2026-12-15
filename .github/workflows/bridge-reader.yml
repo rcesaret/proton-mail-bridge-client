@@ -1,0 +1,61 @@
+name: Scoped reader
+
+on:
+  push:
+    paths:
+      - 'packages/bridge-reader/**'
+      - '.github/workflows/bridge-reader.yml'
+  pull_request:
+    paths:
+      - 'packages/bridge-reader/**'
+      - '.github/workflows/bridge-reader.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: packages/bridge-reader
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      # No npm install, Bridge login, live account or external mail service.
+      - name: Verify prerequisites and parse all reader modules
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --version
+          $openssl = 'openssl'
+          if ($IsWindows) {
+            $native = Join-Path $env:ProgramFiles 'Git/mingw64/bin/openssl.exe'
+            if (Test-Path -LiteralPath $native) { $openssl = $native }
+          }
+          & $openssl version
+          foreach ($file in Get-ChildItem -LiteralPath src,scripts,test -Recurse -File -Filter '*.mjs') {
+            node --check $file.FullName
+          }
+
+      - name: Check discovery and run the reader suite including clean-launch identity and loopback TLS
+        run: |
+          $tests = @(Get-ChildItem -LiteralPath test -Recurse -File -Filter '*.test.mjs')
+          foreach ($required in 'test/identity.test.mjs', 'test/wire.test.mjs') {
+            if ((Get-Item -LiteralPath $required).FullName -notin $tests.FullName) {
+              throw "Missing required reader suite $required"
+            }
+          }
+          Write-Output "Discovered $($tests.Count) reader test files"
+          node --test $tests.FullName

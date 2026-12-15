@@ -14,13 +14,13 @@ const box=fixture([
   message(74,{receivedAt:'2026-01-09T17:00:00Z',subject:'Prior week follow-up'}),
   message(80,{folder:'Copied label',subject:'Confirm the meeting'}),
 ])
-const lab=createSession({profile:'lab',index:true,box})
+const lab=createSession({profile:'lab',index:true,box,ownerChannel:true})
 const dir=process.argv[2]
 async function owner({op,ids,id,digest,choice,outcome}){
   if(op==='select') return lab.select(ids)
   if(op==='review') return lab.review(id)
   if(op==='decide'){
-    const {human}=await lab.decide(id,{decision:choice,digest},action=>simulateDelivery(dir,action,outcome))
+    const {human}=await lab.decide(id,{decision:choice,digest},(action,token)=>simulateDelivery(dir,action,outcome,token))
     return {status:human.status,result:human.result}
   }
   if(op==='summary') return {drafts:box.drafts.length,accepted:box.outbox.length,

@@ -63,7 +63,7 @@ test('a changed reply target blocks the action before the delivery callback',asy
   let attempted=false
   const result=await s.decide(id,{digest,decision:'approve'},()=>{attempted=true})
   assert.equal(attempted,false)
-  assert.equal(result.tool.status,'uncertain')
+  assert.equal(result.tool.status,'stale')
   assert.equal(box.outbox.length,0)
 })
 

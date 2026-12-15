@@ -4,13 +4,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { acknowledgeNotice, checkpointStatus, pollMonitor, readCheckpoint, reconcile, reconcileFile } from '../src/monitor.mjs';
+import { fixture as mailbox, message } from '../src/mailbox.mjs';
+import { createSession } from '../src/session.mjs';
 
 const start = Date.parse('2026-11-04T11:00:00Z');
+const scope = 'fixture/account-a/inbox';
 const sample = (tick, uids, extra = {}) => ({
-  scope: 'fixture/account-a/inbox', generation: 'generation-a', uids,
+  scope, generation: 'generation-a', generationAfter: extra.generation ?? 'generation-a', uids, coverage: 'full',
   complete: true, at: new Date(start + tick * 1000).toISOString(), ...extra,
 });
-const now = { now: start + 60_000 };
+const now = { scope, now: start + 60_000 };
 async function fixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'bridge-monitor-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -34,7 +37,8 @@ test('first observation is silent and a later scan counts every new UID regardle
 test('incomplete or replayed scans never advance state or claim an empty inbox', () => {
   const prior = reconcile(null, sample(2, [2])).state;
   for (const snapshot of [sample(1, [90]), sample(2, [90]), sample(3, [90], { complete: false }),
-    sample(4, [90], { generation: '' }), sample(5, [], { complete: 'true' })]) {
+    sample(4, [90], { generation: '' }), sample(5, [], { complete: 'true' }),
+    sample(6, [90], { generationAfter: undefined }), sample(7, [90], { generationAfter: 'generation-b' })]) {
     const outcome = reconcile(prior, snapshot);
     assert.equal(outcome.state, prior);
     assert.equal(outcome.notice.status, 'stale');
@@ -164,28 +168,31 @@ test('durable counts survive interruption before delivery and duplicate delivery
   const recovered = await pollMonitor(file, later, now);
   assert.equal(recovered.replayed, true);
   assert.deepEqual(recovered.pending, result.pending);
-  assert.equal(await acknowledgeNotice(file, 'wrong-key'), false);
+  assert.equal(await acknowledgeNotice(file, 'wrong-key', { scope }), false);
   await assert.rejects(reconcileFile(file, later, now), /pollMonitor/);
 
   // Idempotent receiver accepted the count but the worker stopped before ACK.
   const receiver = new Map();
   const accept = ({ key, newCount }) => receiver.set(key, newCount);
   accept(recovered.pending);
-  const retried = await pollMonitor(file, later, { now: start + 86400_000 });
+  const retried = await pollMonitor(file, later, { scope, now: start + 86400_000 });
   assert.equal(retried.replayed, true);
+  assert.equal(retried.notice.status, 'replay');
+  assert.equal(retried.freshness.stale, true);
+  assert.equal(retried.notice.lastCompleteAt, result.notice.lastCompleteAt);
   accept(retried.pending);
   assert.equal(receiver.size, 1);
   assert.equal(called, 0);
   assert.equal(await readFile(file, 'utf8'), bytes);
-  assert.equal(await acknowledgeNotice(file, retried.pending.key), true);
-  assert.equal(await acknowledgeNotice(file, retried.pending.key), false);
+  assert.equal(await acknowledgeNotice(file, retried.pending.key, { scope }), true);
+  assert.equal(await acknowledgeNotice(file, retried.pending.key, { scope }), false);
 
   const next = await pollMonitor(file, later, now);
   assert.equal(called, 1);
   assert.equal(next.pending.newCount, 1);
   assert.notEqual(next.pending.key, retried.pending.key);
-  assert.equal(await acknowledgeNotice(file, retried.pending.key), false);
-  assert.equal(await acknowledgeNotice(file, next.pending.key), true);
+  assert.equal(await acknowledgeNotice(file, retried.pending.key, { scope }), false);
+  assert.equal(await acknowledgeNotice(file, next.pending.key, { scope }), true);
   assert.equal((await pollMonitor(file, scan(3, [100, 99]), now)).pending, null);
 });
 
@@ -221,7 +228,7 @@ test('owner identity is visible while scanning, and overlapping delivery and ack
   const first = await pollMonitor(file, async () => {
     owner = JSON.parse(await readFile(file + '.lock', 'utf8'));
     await assert.rejects(pollMonitor(file, scan(1, [2]), now), { code: 'ERR_MONITOR_BUSY' });
-    await assert.rejects(acknowledgeNotice(file, 'irrelevant'), { code: 'ERR_MONITOR_BUSY' });
+    await assert.rejects(acknowledgeNotice(file, 'irrelevant', { scope }), { code: 'ERR_MONITOR_BUSY' });
     return scan(0, [1])();
   }, now);
   assert.equal(first.notice.status, 'baseline');
@@ -237,7 +244,151 @@ test('invalid pending entries are rejected before collection and never acknowled
     const bytes = JSON.stringify({ version: 2, state, pending });
     await writeFile(file, bytes);
     await assert.rejects(pollMonitor(file, scan(1, [20]), now), /pending/);
-    await assert.rejects(acknowledgeNotice(file, 'bad'), /pending/);
+    await assert.rejects(acknowledgeNotice(file, 'bad', { scope }), /pending/);
     assert.equal(await readFile(file, 'utf8'), bytes);
   }
+});
+
+test('expected owner scope gates initial collection, pending replay and even an exact acknowledgment key', async t => {
+  const file = await fixture(t);
+  const other = { ...now, scope: 'fixture/account-b/inbox' };
+  await assert.rejects(pollMonitor(file, scan(0, [1]), {}), /scope/);
+  await assert.rejects(pollMonitor(file, scan(0, [1]), other), /different scope/);
+  assert.equal(await readCheckpoint(file), null);
+  await pollMonitor(file, scan(0, [1]), now);
+  const { pending } = await pollMonitor(file, scan(1, [2, 3]), now);
+  assert.equal(pending.newCount, 2);
+  const bytes = await readFile(file, 'utf8');
+  let calls = 0;
+  const collect = () => { calls++; return scan(2, [10], { scope: other.scope })(); };
+  await assert.rejects(pollMonitor(file, collect, other), /different scope/);
+  await assert.rejects(acknowledgeNotice(file, pending.key, other), /different scope/);
+  await assert.rejects(acknowledgeNotice(file, pending.key), /scope/);
+  assert.equal(await readFile(file, 'utf8'), bytes);
+  const replay = await pollMonitor(file, collect, { scope, now: start + 3601_000 });
+  assert.equal(calls, 0);
+  assert.equal(replay.freshness.stale, true);
+  assert.equal(replay.freshness.ageMs, 3600_000);
+  assert.deepEqual(replay.pending, pending);
+  assert.equal(await acknowledgeNotice(file, pending.key, now), true);
+  await assert.rejects(pollMonitor(file, collect, now), /different scope/);
+});
+
+// A fresh callback on every poll. All durable progress must come from the file.
+const page = (tick, rows, tip, generation = 'generation-a', extra = {}) => (_, plan) => {
+  const coverage = plan(generation, tip);
+  const uids = rows.filter(uid => uid > coverage.afterUid && uid <= coverage.throughUid);
+  return sample(tick, uids, { generation, generationAfter: generation, coverage, ...extra });
+};
+
+test('a generation change cannot establish a baseline using the old interval floor', async t => {
+  const file = await fixture(t);
+  await pollMonitor(file, scan(0, [500]), now);
+  const changed = { generation: 'generation-b', generationAfter: 'generation-b' };
+  const missing = await pollMonitor(file, scan(1, [], { ...changed, coverage: undefined }), now);
+  assert.equal(missing.notice.reason, 'missing-coverage');
+  const delta = await pollMonitor(file, scan(2, [], {
+    ...changed, coverage: { afterUid: 500, throughUid: 500, upperUid: 500 },
+  }), now);
+  assert.equal(delta.notice.reason, 'baseline-required');
+  assert.equal(delta.notice.newCount, null);
+  assert.equal((await readCheckpoint(file)).highUid, 500);
+  const limited = { ...now, maxUids: 2 };
+  const poll = tick => pollMonitor(file, page(tick, [1, 2, 3], 3, changed.generation), limited);
+  assert.equal((await poll(3)).notice.status, 'collecting');
+  assert.equal((await readCheckpoint(file)).highUid, 500);
+  const late = await pollMonitor(file, scan(4, [501]), limited);
+  assert.equal(late.notice.reason, 'generation-regressed');
+  assert.equal(late.pending, null);
+  const reset = await poll(4);
+  assert.equal(reset.notice.status, 'reset');
+  assert.equal(reset.state.highUid, 3);
+  assert.equal(reset.pending, null);
+  assert.equal((await poll(5)).notice.newCount, 0);
+});
+
+test('certified backlog survives restarts, interruption and new arrivals without duplicate alerts', async t => {
+  const file = await fixture(t);
+  const limited = { ...now, maxUids: 2 };
+  await pollMonitor(file, scan(0, [1]), limited);
+  const range = (tick, rows, tip, extra) => pollMonitor(file, page(tick, rows, tip, 'generation-a', extra), limited);
+  const tooLarge = await pollMonitor(file, scan(1, [2, 3, 4]), limited);
+  assert.equal(tooLarge.notice.reason, 'capped');
+  const first = await range(2, [2, 3, 4], 4);
+  assert.equal(first.notice.status, 'collecting');
+  assert.equal(first.notice.newCount, null);
+  assert.equal(first.pending, null);
+  assert.equal((await readCheckpoint(file)).highUid, 1);
+  const bytes = await readFile(file, 'utf8');
+  assert.doesNotMatch(bytes, /account-a|inbox|generation-a|private|subject|uids/i);
+  await assert.rejects(reconcileFile(file, scan(3, [3]), now), /pollMonitor/);
+  const fault = await range(3, [4], 4, { complete: false });
+  assert.equal(fault.notice.status, 'stale');
+  assert.equal((await range(4, [4], 4, { generationAfter: 'other' })).notice.reason, 'generation-changed');
+  assert.equal((await range(5, [4], 4, { uids: [3] })).notice.reason, 'outside-range');
+  assert.equal((await range(6, [4], 4, { coverage: {
+    afterUid: 1, throughUid: 3, upperUid: 4,
+  } })).notice.reason, 'range-gap');
+  assert.equal((await range(7, [4], 4, { coverage: {
+    afterUid: 3, throughUid: 4, upperUid: 5,
+  } })).notice.reason, 'invalid-range');
+  assert.equal(await readFile(file, 'utf8'), bytes);
+
+  // UID 2 has disappeared, and UID 5 arrived after the captured high-water mark.
+  const completed = await range(8, [3, 4, 5], 5);
+  assert.equal(completed.state.highUid, 4);
+  assert.equal(completed.pending.newCount, 3);
+  assert.deepEqual((await range(9, [4, 5], 5)).pending, completed.pending);
+  await acknowledgeNotice(file, completed.pending.key, limited);
+  const after = await range(10, [3, 4, 5], 5);
+  assert.equal(after.pending.newCount, 1);
+  await acknowledgeNotice(file, after.pending.key, limited);
+  assert.equal((await range(11, [3, 4, 5], 5)).notice.newCount, 0);
+});
+
+test('empty certified subranges advance a silent initial baseline and reject misrouted or corrupt stages', async t => {
+  const file = await fixture(t);
+  const opts = { ...now, maxUids: 2 };
+  const first = await pollMonitor(file, page(0, [3], 3), opts);
+  assert.equal(first.notice.status, 'collecting');
+  assert.equal(first.state, null);
+  assert.equal(first.freshness.stale, true);
+  const saved = await readFile(file, 'utf8');
+  await assert.rejects(pollMonitor(file, page(1, [3], 3), { ...opts, scope: 'elsewhere' }), /different scope/);
+  const invalid = JSON.parse(saved);
+  invalid.progress.newCount = 1;
+  await writeFile(file, JSON.stringify(invalid));
+  await assert.rejects(pollMonitor(file, page(1, [3], 3), opts), /progress/);
+  await writeFile(file, saved);
+  const baseline = await pollMonitor(file, page(2, [3], 3), opts);
+  assert.equal(baseline.notice.status, 'baseline');
+  assert.equal(baseline.pending, null);
+  assert.equal(baseline.state.highUid, 3);
+});
+
+test('a different generation during catch-up discards provisional counts and silently rebases', async t => {
+  const file = await fixture(t);
+  const opts = { ...now, maxUids: 2 };
+  await pollMonitor(file, scan(0, [1]), opts);
+  assert.equal((await pollMonitor(file, page(1, [2, 3, 4], 4), opts)).notice.status, 'collecting');
+  const reset = await pollMonitor(file, page(2, [1], 1, 'generation-b'), opts);
+  assert.equal(reset.notice.status, 'reset');
+  assert.equal(reset.pending, null);
+  assert.equal(reset.state.highUid, 1);
+});
+
+test('on-demand monitoring denies a generation change during selection', () => {
+  const box = mailbox([message(1)]);
+  let at = start;
+  const session = createSession({ box, profile: 'lab', now: () => at });
+  const poll = () => { at += 1000; return session.call('mail_monitor'); };
+  assert.equal(poll().status, 'baseline');
+  const select = box.selected;
+  box.selected = () => { box.generation = '101'; return [message(1), message(2)]; };
+  const drift = poll();
+  assert.equal(drift.status, 'stale');
+  assert.equal(drift.newCount, null);
+  box.selected = select;
+  assert.equal(poll().status, 'reset');
+  session.close();
 });

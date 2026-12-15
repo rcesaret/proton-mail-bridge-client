@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createReviewQueue } from '../src/review.mjs'
+import { createReviewQueue, receiptFor } from '../src/review.mjs'
 
 const message = (changes = {}) => ({
   kind: 'send', from: 'me@example.org', to: ['mail+test@example.org'],
@@ -25,17 +25,18 @@ test('human sees exact immutable action, tools see status only', async () => {
   assert.throws(() => { view.action.subject = 'changed' }, TypeError)
   assert.throws(() => { view.digest = '' }, TypeError)
   let received
-  const result = { accepted: ['mail+test@example.org'], receipt: 'fixture' }
-  const out = await queue.decide(view.id, approve(view), action => {
+  let result
+  const out = await queue.decide(view.id, approve(view), (action, token) => {
     received = action
+    result = { ...receiptFor(token, 'accepted', { ordinal: 1 }) }
     return result
   })
   assert.equal(received, view.action)
   assert.deepEqual(out.tool, { id: view.id, kind: 'send', status: 'applied' })
   assert.deepEqual(out.human, { ...view, status: 'applied', decidedAt: 10, result })
-  result.accepted.length = 0
-  assert.deepEqual(out.human.result.accepted, ['mail+test@example.org'])
-  assert.throws(() => out.human.result.accepted.pop(), TypeError)
+  result.ordinal = 9
+  assert.equal(out.human.result.ordinal, 1)
+  assert.throws(() => { out.human.result.ordinal = 2 }, TypeError)
   assert.throws(() => queue.review(view.id), unavailable)
 })
 
@@ -50,7 +51,10 @@ test('draft, label, move and both flags bind to their specific actions', async (
     const view = queue.review(queue.propose(input).id)
     if (input.handles) input.handles.reverse()
     let seen
-    const out = await queue.decide(view.id, approve(view), action => { seen = action })
+    const out = await queue.decide(view.id, approve(view), (action, token) => {
+      seen = action
+      return receiptFor(token, 'accepted', action.handles ? { changed: 1 } : { ordinal: 1 })
+    })
     assert.deepEqual(seen, copy)
     assert.equal(out.tool.status, 'applied')
     assert.ok(Object.isFrozen(seen.handles ?? seen.to))
@@ -116,7 +120,7 @@ test('explicit uncertainty is never presented as success', async () => {
   const view = q.review(q.propose(message()).id)
   const result = await q.decide(view.id, approve(view), () => ({ status: 'uncertain', privateId: 123 }))
   assert.equal(result.tool.status, 'uncertain')
-  assert.equal(result.human.result.privateId, 123)
+  assert.equal(result.human.result, null)
   assert.equal(result.tool.privateId, undefined)
   assert.throws(() => q.propose(message()), { code: 'SEND_HELD' })
 })
@@ -149,4 +153,61 @@ test('pending work is bounded, expired slots are recovered lazily', () => {
   assert.throws(() => q.propose(edit()), { code: 'QUEUE_FULL' })
   time = 300000
   assert.equal(q.propose(edit()).status, 'pending')
+})
+
+test('both the monotonic deadline and a clock regression invalidate approvals', async () => {
+  let tick = 0
+  const q = createReviewQueue({ now: () => 500, monotonic: () => tick })
+  const a = q.review(q.propose(message()).id)
+  tick = 300000
+  await assert.rejects(q.decide(a.id, approve(a), () => assert.fail()), unavailable)
+  const b = q.review(q.propose(message()).id)
+  tick--
+  assert.throws(() => q.review(b.id), { code: 'INVALID_CLOCK' })
+  tick++
+  assert.throws(() => q.review(b.id), unavailable)
+})
+
+test('all writes fail closed on missing, inconsistent, misbound or malformed callbacks', async () => {
+  for (const input of [message(), message({ kind: 'draft' }), edit()]) {
+    for (const transform of [
+      () => undefined, r => ({ ...r, ok: false }),
+      r => ({ ...r, digest: '0'.repeat(64) }), r => ({ ...r, kind: 'wrong' }),
+      r => ({ ...r, private: 'never return' }), r => ({ ...r, status: 'refused' }),
+      r => ({ ...r, get status() { assert.fail('should not evaluate receipt accessors') } }),
+    ]) {
+      const q = createReviewQueue()
+      const a = q.review(q.propose(input).id)
+      const out = await q.decide(a.id, approve(a), (action, token) =>
+        transform(receiptFor(token, 'accepted', action.handles ? { changed: 1 } : { ordinal: 1 })))
+      assert.equal(out.tool.status, 'uncertain')
+      assert.equal(out.human.result, null)
+      await assert.rejects(q.decide(a.id, approve(a), () => 1), unavailable)
+      if (input.to) assert.throws(() => q.propose(input), { code: 'SEND_HELD' })
+    }
+  }
+})
+
+test('proven preflight or refusal burns the decision but permits a new review', async () => {
+  const q = createReviewQueue()
+  for (const status of ['stale', 'refused', 'capacity', 'busy']) {
+    const a = q.review(q.propose(message()).id)
+    const out = await q.decide(a.id, approve(a), (_, token) => receiptFor(token, status))
+    assert.equal(out.tool.status, status)
+    await assert.rejects(q.decide(a.id, approve(a), () => 1), unavailable)
+  }
+  const a = q.review(q.propose(message()).id)
+  const out = await q.decide(a.id, approve(a), (_, token) => receiptFor(token, 'partial'))
+  assert.equal(out.tool.status, 'uncertain')
+  assert.equal(out.human.result.status, 'partial')
+  assert.throws(() => q.propose(message({ to: message().bcc, bcc: [], cc: [] })), { code: 'SEND_HELD' })
+})
+
+test('only canonical stable reply keys are accepted by the internal review schema', () => {
+  const q = createReviewQueue()
+  for (const replySource of [null, '', {}, 'a'.repeat(48), 'F'.repeat(64)]) {
+    assert.throws(() => q.propose(message({ replySource })), { code: 'INVALID_ACTION' })
+  }
+  const input = message({ replySource: 'c'.repeat(64) })
+  assert.deepEqual(q.review(q.propose(input).id).action, input)
 })

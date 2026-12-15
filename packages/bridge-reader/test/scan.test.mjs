@@ -97,8 +97,11 @@ test("time and byte limits are independent of hits and cannot skip an expensive 
   const row = message(2, { subject: "ñ".repeat(200) });
   const box = fixture([row, forbid(message(1), "receivedAt")]);
   const capped = scan(box, { subjectContains: "absent" }, { maxBytes: 128 }).coverage;
-  assert.deepEqual([capped.examined, capped.matchesObserved, capped.bytesExamined, capped.limitReason],
-    [1, 0, 128, "bytes"]);
+  assert.deepEqual([capped.examined, capped.matchesObserved, capped.bytesCharged, capped.bytesRetained,
+    capped.limitReason], [1, 0, 128, 0, "bytes"]);
+  const full = scan(fixture([row])).matches[0];
+  assert.equal(capped.bytesExamined, Buffer.byteLength(JSON.stringify(full)));
+  assert.ok(capped.bytesExamined > capped.bytesCharged);
   const narrow = scan(fixture([row]), {}, { mode: "count", maxBytes: 128 });
   assert.equal(narrow.coverage.complete, true);
   assert.ok(narrow.coverage.bytesExamined < 128);
@@ -110,14 +113,13 @@ test("time and byte limits are independent of hits and cannot skip an expensive 
   assert.throws(() => scan(box, {}, { now: () => --time }));
 });
 
-test("rejects invalid timestamps, malformed requested fields and identity ambiguity even for misses", () => {
+test("rejects invalid timestamps, malformed state and identity ambiguity even for misses", () => {
   for (const invalid of ["2023-02-29T12:00:00Z", "2026-01-10T24:00:00Z", "2026-01-10",
     "2026-01-10T12:00:00.12Z", "2026-01-10T12:00:00+00:00", null, 0]) {
     assert.throws(() => scan(fixture(), { since: invalid }));
     assert.throws(() => scan(fixture([message(1, { receivedAt: invalid })]), { unread: false }, { mode: "count" }));
   }
-  for (const fields of [{ subject: "bad\nline" }, { subject: "a".repeat(1025) }, { from: "bad\u202e" },
-    { unread: 1 }, { size: -1 }, { uid: 0 }, { uid: 2 ** 32 }, { uid: 1.5 }]) {
+  for (const fields of [{ unread: 1 }, { size: -1 }, { uid: 0 }, { uid: 2 ** 32 }, { uid: 1.5 }]) {
     assert.throws(() => scan(fixture([message(1, fields)]), { from: "absent" }));
   }
   assert.throws(() => scan(fixture([message(1), message(1)])));
@@ -131,6 +133,33 @@ test("rejects invalid timestamps, malformed requested fields and identity ambigu
     });
     assert.throws(() => scan(changing));
   }
+});
+
+test("display-only failures isolate one record without claiming complete results", () => {
+  const family = "👨‍👩‍👧";
+  const joined = "👩🏽‍🎓";
+  const rows = [
+    message(1, { subject: family }), message(2, { subject: joined }),
+    message(3, { subject: "bad\nline" }), message(4, { subject: "a".repeat(1025) }),
+    message(5, { from: "bad\u202e" }), message(6, { subject: "bad\u200djoiner" }),
+  ];
+  for (const mode of ["list", "analyze"]) {
+    const {coverage, matches} = scan(fixture(rows), {}, {mode});
+    assert.deepEqual(matches.map(m=>m.subject), [joined, family]);
+    assert.deepEqual([coverage.complete, coverage.rangeExhausted, coverage.limitReason,
+      coverage.examined, coverage.omitted], [false,true,"unsupported-header",6,4]);
+    const miss = scan(fixture(rows), {from: "absent"}, {mode});
+    assert.equal(miss.coverage.omitted, 4);
+    assert.deepEqual(miss.matches, []);
+  }
+  const filtered = scan(fixture(rows), {subjectContains: " " + family + " "}, {mode:"count"});
+  assert.deepEqual(filtered.matches.map(r => r.uid), [1]);
+  assert.equal(filtered.coverage.omitted, 3);
+  assert.equal(filtered.coverage.bytesRetained, Buffer.byteLength(JSON.stringify(filtered.matches[0])));
+  const count = scan(fixture(rows), {}, {mode:"count"});
+  assert.equal(count.coverage.complete, true);
+  assert.equal(count.matches.length, 6);
+  for (const q of ["\u200d", "\u202e", " ", "a\nb"]) assert.throws(()=>scan(fixture(rows), {subjectContains:q}));
 });
 
 test("invalid query parameters and over-budget options fail before scanning", () => {

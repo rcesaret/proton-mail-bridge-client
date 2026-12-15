@@ -4,6 +4,8 @@ const MAX_INDEX_ROWS = 1000;
 const MAX_TTL_MS = 15 * 60 * 1000;
 const MAX_TEXT = 32_768;
 const MAX_QUOTE = 240;
+// Share search semantics with the direct projection. Trim the query only.
+export const foldSearch = value => value.normalize("NFC").toLowerCase();
 const iso = /^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
 function field(value, limit, required = false) {
@@ -51,18 +53,21 @@ function calendar(rows, zone, complete) {
   const formatter = new Intl.DateTimeFormat("en-CA", {
     timeZone: field(zone, 100, true), year: "numeric", month: "2-digit", day: "2-digit",
   });
+  function localDay(instant) {
+    const parts = Object.fromEntries(formatter.formatToParts(Date.parse(instant)).map(p => [p.type, p.value]));
+    return [parts.year.padStart(4, "0"), parts.month, parts.day].join("-");
+  }
   const unique = collect(rows, MAX_ROWS);
   const days = new Map();
   let unread = 0;
   let bytes = 0;
   for (const row of unique.values()) {
-    const parts = Object.fromEntries(formatter.formatToParts(Date.parse(row.receivedAt)).map(p => [p.type, p.value]));
-    increment(days, [parts.year.padStart(4, "0"), parts.month, parts.day].join("-"), row.unread);
+    increment(days, localDay(row.receivedAt), row.unread);
     if (row.unread) unread++;
     bytes += row.size;
     if (!Number.isSafeInteger(bytes)) throw new RangeError("Message size sum exceeds safe precision");
   }
-  return { unique, days, unread, bytes };
+  return { unique, days, unread, bytes, localDay };
 }
 
 /** Complete applies only to the caller's approved selection. Never infer completeness from dates. */
@@ -103,12 +108,25 @@ function shiftDay(day, offset) {
   return date.toISOString().slice(0, 10);
 }
 
-/** Caller must establish coverage across BOTH half-open local date ranges. */
-export function compareWindows(rows, { currentStart, days = 7, complete = false, zone = "America/Chicago" } = {}) {
+/** Validate both half-open ranges before charging the session for a scan. */
+export function validateWindow({ currentStart, days = 7 } = {}) {
   if (!validDay(currentStart) || !Number.isInteger(days) || days < 1 || days > 31) {
     throw new RangeError("Use a valid YYYY-MM-DD currentStart and 1 to 31 calendar days");
   }
-  const { unique, days: counts } = calendar(rows, zone, complete);
+  return { priorStart: shiftDay(currentStart, -days), endExclusive: shiftDay(currentStart, days) };
+}
+
+/** Compare only elapsed days in a selection certified by the caller. */
+export function compareWindows(rows, {
+  currentStart, days = 7, complete: scanComplete = false, zone = "America/Chicago", asOf = new Date().toISOString(),
+} = {}) {
+  const { priorStart, endExclusive } = validateWindow({ currentStart, days });
+  if (!validDay(iso.exec(field(asOf, 40, true))?.[1]) || !Number.isFinite(Date.parse(asOf))) {
+    throw new RangeError("Use an ISO observation time with an explicit UTC offset");
+  }
+  const { unique, days: counts, localDay } = calendar(rows, zone, scanComplete);
+  const elapsed = localDay(asOf) >= endExclusive;
+  const complete = scanComplete && elapsed;
   function window(start) {
     const daily = [], missingDays = [];
     let total = 0;
@@ -124,7 +142,7 @@ export function compareWindows(rows, { currentStart, days = 7, complete = false,
     }
     return { start, endExclusive: shiftDay(start, days), total, unread, daily, missingDays };
   }
-  const prior = window(shiftDay(currentStart, -days));
+  const prior = window(priorStart);
   const current = window(currentStart);
   const delta = current.total - prior.total;
   const trend = complete ? {
@@ -133,9 +151,11 @@ export function compareWindows(rows, { currentStart, days = 7, complete = false,
   return {
     zone, days, complete, current, prior, trend,
     coverage: {
+      asOf, scanComplete, elapsed,
       inputRows: rows.length, duplicateHandles: rows.length - unique.size,
       outsideWindows: unique.size - current.total - prior.total,
       caveats: [
+        ...(!elapsed ? ["The comparison period has not ended at the observation time."] : []),
         complete ? "Caller reports full coverage of both selections. Days without matching headers count as zero." :
           "Only observed totals are shown. Empty days are unknown and no change is estimated.",
         "Counts use the last observation per handle. Different handles may represent the same mail.",
@@ -151,9 +171,17 @@ export function compareWindows(rows, { currentStart, days = 7, complete = false,
 const fold = s => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const history = /^(?:on .{1,200} wrote:|el .{1,200} escribio:|-{2,}\s*(?:original message|forwarded message|mensaje original|mensaje reenviado)\s*-{2,}|begin forwarded message:|inicio del mensaje reenviado:)/u;
 const resolved = /\b(?:no (?:further )?(?:action|reply|response|follow[- ]?up) (?:is )?(?:required|needed|necessary)|no need to|already (?:sent|done|paid|submitted|resolved|handled|completed)|please (?:disregard|ignore|do not|don't)|issue resolved|request (?:cancelled|canceled|closed)|no (?:es necesario|hace falta|se requiere|es preciso|necesitas|envies|respondas)|ya (?:lo |se )?(?:envie|enviado|envio|resuelto|resolvio|hecho|completado|pagado)|favor de ignorar|solicitud (?:cancelada|cerrada))\b|^(?:done|resolved|completed|cancelled|canceled|listo|resuelto|hecho|completado|cancelado)\b/u;
-const action = /\b(?:please|kindly|can you|could you|would you|action required|action item|you (?:must|need to)|rsvp|follow up|por favor|favor de|puedes|puede usted|podrias?|podrian|necesito que|necesitamos que|te pido|le solicito|se solicita|accion requerida)\b|^(?:[-*]\s*)?(?:send|review|confirm|submit|reply|complete|sign|return|schedule|pay|call|envia|envie|enviame|envieme|revisa|revise|confirma|confirme|entrega|entregue|responde|responda|firma|firme|paga|pague)\b/u;
-const deadline = /\b(?:due(?! to\b)|deadline|no later than|eod|cob|expires?|fecha limite|plazo|vence|vencimiento|a mas tardar|antes del?|hasta el|para el|before|by|para)\b/u;
+// Requests apply to the recipient. An informational cue or a promise by the
+// sender cannot independently turn a date mention into an outstanding task.
+const englishRequest = /\b(?:please(?! (?:note|be aware|be advised)\b)|kindly|(?:can|could|would|will) you|(?:i|we) (?:ask|request) (?:that )?you|(?:i|we) (?:need|require) (?:you to|your (?:approval|signature|response|confirmation|input))|action required|action item|you (?:must|need to|are required to)|rsvp)\b/u;
+const spanishRequest = /\b(?:por favor(?!,? (?:ten|tenga|tengan) en cuenta\b)|favor de|puedes|puede usted|podrias?|podrian|necesito que|necesitamos que|(?:te|le|les) (?:pido|ruego|solicito)|debes|se solicita|accion requerida)\b|¿(?:me|nos) (?:(?:lo|la|los|las) )?(?:pasas|mandas|envias|confirmas|compartes|reenvias)\b/u;
+const imperative = /^(?:[-*]\s*)?(?:follow[- ]up|send|review|confirm|submit|reply|complete|sign|return|schedule|pay|call|approve|upload|respond|envia|envie|enviame|envieme|revisa|revise|confirma|confirme|entrega|entregue|responde|responda|firma|firme|paga|pague|aprueba|apruebe|devuelve|completa)\b/u;
+const deadline = /\b(?:due(?! to\b)|deadline|no later than|eod|cob|expires?|fecha limite|plazo|vence|vencimiento|a mas tardar)\b/u;
+const preposition = /\b(?:antes del?|hasta|para el|before|by|until|para)\b/u;
 const timing = /\b(?:today|tomorrow|tonight|noon|midnight|end of|next week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|hoy|manana|pasado manana|mediodia|medianoche|lunes|martes|miercoles|jueves|viernes|sabado|domingo|fin de|esta semana|proxima semana)\b/u;
+const clock = /\b(?:\d{1,2}:\d\d|\d{1,2}\s*[ap]\.?m|(?:within|in|en|dentro de) (?:(?:the next|las? proximas?|los? proximos?) )?\d+ (?:hours?|days?|weeks?|horas?|dias?|semanas?))\b/u;
+const datedReference = /\b(?:dated|published|written|sent|fechad[oa]|publicad[oa]|enviad[oa]|from (?:last )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|del (?:lunes|martes|miercoles|jueves|viernes|sabado|domingo|\d{1,2} de))\b|['’]s (?:meeting|report|notes)\b/u;
+const promise = /^(?:(?:i|we)(?:['’]ll| will| shall)|(?:yo |nosotros )?(?:enviare|enviaremos|hare|haremos|terminare|terminaremos|entregare|entregaremos|voy a|vamos a))\b/u;
 const months = [
   ["january", "enero"], ["february", "febrero"], ["march", "marzo"], ["april", "abril"],
   ["may", "mayo"], ["june", "junio"], ["july", "julio"], ["august", "agosto"],
@@ -161,19 +189,23 @@ const months = [
 ];
 const monthNumbers = new Map(months.flatMap((names, i) => names.map(name => [name, String(i + 1).padStart(2, "0")])));
 function deadlineQualifier(line, request) {
-  const marker = deadline.exec(line);
-  if (!marker && !request) return null;
+  const strong = deadline.exec(line);
+  const marker = strong ?? preposition.exec(line);
+  if (!strong && ((!request && !marker) || promise.test(line))) return null;
   const tail = marker ? line.slice(marker.index + marker[0].length) : line;
+  if (!strong && datedReference.test(tail)) return null;
   const english = /\b([a-z]{3,9}) (\d{1,2})(?:st|nd|rd|th)?,? (\d{4})\b/u.exec(tail);
   const spanish = /\b(\d{1,2}) de ([a-z]{3,10}) (?:de |del )?(\d{4})\b/u.exec(tail);
   const date = /\b(\d{4}-\d\d-\d\d)\b/u.exec(tail)?.[1] ??
     (english && [english[3], monthNumbers.get(english[1]), english[2].padStart(2,"0")].join("-")) ??
     (spanish && [spanish[3], monthNumbers.get(spanish[2]), spanish[1].padStart(2,"0")].join("-"));
   if (validDay(date)) return "explicit";
-  if (!marker) return timing.test(line) ? "ambiguous" : null;
-  if (/^(?:before|by|para|para el|antes del?|hasta el)$/u.test(marker[0]) &&
-      !timing.test(tail) && !/\d/u.test(tail)) return null;
-  return "ambiguous";
+  // Weak prepositions can introduce quantities, recipients or attribution.
+  // A bare digit is insufficient evidence of time.
+  const calendarHint = /\b\d{1,2}[-/]\d{1,2}\b/u.test(tail) ||
+    monthNumbers.has(/\b([a-z]{3,10}) \d{1,2}\b/u.exec(tail)?.[1]) ||
+    monthNumbers.has(/\b\d{1,2} de ([a-z]{3,10})\b/u.exec(tail)?.[1]);
+  return strong || timing.test(tail) || clock.test(tail) || (marker && calendarHint) ? "ambiguous" : null;
 }
 
 /** Quotes and [start, end) positions refer to the supplied text in JS UTF-16 units. */
@@ -185,38 +217,59 @@ export function extractActions({ handle, text }) {
   let historyBlock = false;
   let truncated = text.length > MAX_TEXT;
   const sample = text.slice(0, MAX_TEXT);
-  for (const match of sample.matchAll(/[^\r\n]+/gu)) {
+  for (const match of sample.matchAll(/[^\r\n]+(?:\r\n?|\n)?|\r\n?|\n/gu)) {
     const line = match[0].trim();
-    if (!line) continue;
-    if (historyBlock || line.startsWith(">")) {
+    if (!line) {
+      if (historyBlock === "prefixed") historyBlock = "gap";
+      continue;
+    }
+    if (line.startsWith(">")) {
+      if (historyBlock && historyBlock !== "opaque") historyBlock = "prefixed";
       context.quotedLines++;
       continue;
     }
-    const start = match.index + match[0].indexOf(line);
-    let end = start + Math.min(line.length, MAX_QUOTE);
-    if (/[\uD800-\uDBFF]/u.test(text[end - 1])) end--;
-    const quote = text.slice(start, end);
-    const normalized = fold(quote);
-    if (history.test(normalized)) {
-      historyBlock = true;
+    // Only a visibly prefixed quote followed by a blank line establishes a
+    // plausible return to active text. Never guess the end of a forwarded block.
+    if (historyBlock === "gap") historyBlock = false;
+    if (historyBlock) {
+      historyBlock = "opaque";
       context.quotedLines++;
       continue;
     }
-    const item = { quote, start, end };
-    if (end - start < line.length) truncated = true;
-    if (highlights.length < 3) highlights.push(item);
-    if (resolved.test(normalized)) {
-      context.resolvedLines++;
+    const heading = fold(line.slice(0, MAX_QUOTE));
+    if (history.test(heading)) {
+      historyBlock = /^(?:on |el )/u.test(heading) ? "attribution" : "opaque";
+      context.quotedLines++;
       continue;
     }
-    const request = action.test(normalized);
-    const qualifier = deadlineQualifier(normalized, request);
-    const candidate = qualifier ? { ...item, deadlineQualifier: qualifier } : item;
-    for (const [matched, output] of [[request, actions], [qualifier, deadlines]]) {
-      if (!matched) continue;
-      if (output.length < 5) output.push(candidate);
-      else truncated = true;
+    let offset = match.index + match[0].indexOf(line);
+    let resolvedLine = false;
+    for (const part of line.split(/(?<!\b[ap]\.m\.)(?<=[.!?;])(?=\s)/iu)) {
+      const sentence = part.trim();
+      const start = offset + part.indexOf(sentence);
+      offset += part.length;
+      if (!sentence) continue;
+      let end = start + Math.min(sentence.length, MAX_QUOTE);
+      if (/[\uD800-\uDBFF]/u.test(text[end - 1])) end--;
+      if (end - start < sentence.length) truncated = true;
+      const quote = text.slice(start, end);
+      const item = { quote, start, end };
+      if (highlights.length < 3) highlights.push(item);
+      const normalized = fold(quote);
+      if (resolved.test(normalized) || /\b(?:ignora|ignore|ignoren|descarta|descarte) (?:la|el|este|esta)\b/u.test(normalized)) {
+        resolvedLine = true;
+        continue;
+      }
+      const request = englishRequest.test(normalized) || spanishRequest.test(normalized) || imperative.test(normalized);
+      const qualifier = deadlineQualifier(normalized, request);
+      const candidate = qualifier ? { ...item, deadlineQualifier: qualifier } : item;
+      for (const [matched, output] of [[request, actions], [qualifier, deadlines]]) {
+        if (!matched) continue;
+        if (output.length < 5) output.push(candidate);
+        else truncated = true;
+      }
     }
+    if (resolvedLine) context.resolvedLines++;
   }
   if (context.quotedLines) context.unsupported.push("quoted-history");
   if (context.resolvedLines) context.unsupported.push("possible-resolution-or-cancellation");
@@ -262,9 +315,11 @@ export function createMetadataIndex({ enabled = false, ttlMs = MAX_TTL_MS } = {}
     search(query, { limit = 20 } = {}) {
       check();
       if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new RangeError("Invalid search limit");
-      const term = field(query, 128, true).trim().toLowerCase();
+      field(query, 256, true); // at most two UTF-16 code units per code point
+      if (!query.isWellFormed() || [...query].length > 128) throw new TypeError("Invalid search field");
+      const term = foldSearch(query.trim());
       const matches = [...records.values()].filter(row =>
-        row.from.toLowerCase().includes(term) || row.subject.toLowerCase().includes(term));
+        foldSearch(row.from).includes(term) || foldSearch(row.subject).includes(term));
       matches.sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt));
       check();
       return { untrusted: true, complete: false, totalMatches: matches.length,
