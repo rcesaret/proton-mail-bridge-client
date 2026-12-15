@@ -1,6 +1,6 @@
-# Bridge reader · synthetic agent lab and optional Windows count check
+# Bridge reader · synthetic agent lab and read-only Windows Inbox counts
 
-This subdirectory adds a synthetic-mail MCP server and independent tests to [googlarz/proton-mail-bridge-client](https://github.com/googlarz/proton-mail-bridge-client/tree/c081b3d166732bbad9714f98b0e704cd6b770ddc). The fork keeps the upstream application intact. **The MCP server and demos use invented mail. Only the separate [Windows count check](#windows-count-check) below can log into a real mailbox.** The application at the repository root has different capabilities and defaults. Run the commands from this directory. Keep credentials out of the checkout, shell commands, chat and client configuration.
+This subdirectory adds a synthetic-mail MCP server and independent tests to [googlarz/proton-mail-bridge-client](https://github.com/googlarz/proton-mail-bridge-client/tree/c081b3d166732bbad9714f98b0e704cd6b770ddc). The fork keeps the upstream application intact. **The default MCP server and demos use invented mail.** Only the Windows operator can enable [live aggregate Inbox counts](#live-inbox-counts-for-codex-and-claude-desktop) or run a [one-time count check](#windows-count-check). The application at the repository root has different capabilities and defaults. Run the commands from this directory. Keep credentials out of the checkout, shell commands, chat and client configuration.
 
 ## Version 0.2.0
 
@@ -153,6 +153,49 @@ The durable monitor requires `pollMonitor(file, collect, {scope})` and `acknowle
 
 The simulated delivery ledger uses schema v2. It rejects incompatible state in place. Never delete a ledger to make a retry work. Fresh review is necessary after a verified refusal. Busy, stale and capacity outcomes are distinguished from uncertain acceptance. The owner-only simulation can reconcile an exact unknown batch with independent confirmation. Partial or unresolved recipients remain held. No MCP operation performs reconciliation. The temporary demo has no production durability guarantee. See [delivery tests](test/delivery.test.mjs).
 
+## Live Inbox counts for Codex and Claude Desktop
+
+Use this optional Windows pilot to answer one question. How many messages are in the Inbox, and how many are unread right now? The default sample and the repository root's application are separate. Keep existing sample projects intact. This profile has no tool for headers, senders, subjects, message identifiers, body text, other folders, outgoing mail or account changes.
+
+### Prepare the agent project once
+
+From this package, use the [generator](scripts/setup-counts-project.mjs) with Node 24 or later and the absolute path of a new, dedicated folder in an existing local directory. The project includes configuration for both hosts and a test prompt. Review it before granting project trust. Do not add mailbox credentials.
+
+```powershell
+node scripts/setup-counts-project.mjs (Join-Path $HOME 'Proton-Counts')
+```
+
+### Start a session privately
+
+Run the following command yourself in a private Windows PowerShell console from this package. It assumes the same signed Bridge and Node installations and port as the one-time check below. Do not use an agent terminal or share a screen, transcript or clipboard history while entering secrets.
+
+```powershell
+powershell.exe -NoProfile -File .\scripts\Check-Bridge.ps1 -AgentSession
+```
+
+1. The launcher checks the code hashes, signed runtime and both ends of the Bridge connection. On first use, enter the Bridge username and existing generated mailbox password in the masked prompts. Choose a **different** strong local unlock phrase of at least 14 characters. Save the phrase in a password manager. The local phrase does not change either Proton credential.
+2. After a successful read-only INBOX validation, the [Windows store](scripts/OwnerStore.ps1) writes a new encrypted record for the current Windows user under local application data in `ProtonReader/inbox.v1`. Later sessions require the local phrase and a matching Bridge certificate. A changed certificate, a wrong phrase or an untrusted file stops enrollment or unlock. Existing records are never overwritten. No automatic recovery or rotation is attempted.
+3. Wait for **SESSION READY**. Keep that console open. The owner grants up to 12 additional aggregate reads over 25 minutes, with one request at a time. Press **Enter** in the operator console to end access early. Use a normal shutdown so the session file can be removed. Run the same command to unlock again.
+4. Open the generated folder in a fresh Codex project or in Claude Desktop's **Code** tab with a **Local** session. Review prompts for the `proton_readonly` project server. Use the generated test prompt. Only `proton_inbox_counts` should be offered by this server. Never give either client a password or a session file.
+
+For a repeatable Codex app-server diagnostic, use a trusted absolute Codex executable path. The diagnostic creates a temporary project in a disposable Codex home. Discovery does not need a session. Omit `--discover-only` to make **one live read** during an authorized session.
+
+```powershell
+node scripts/codex-counts-check.mjs $codexExecutable --discover-only
+node scripts/claude-check.mjs $desktopCode $agentSdk --counts
+```
+
+The Claude command uses the verified Desktop executable and SDK paths described above. It discovers the tool in a disposable profile. Only a signed-in Desktop Code session tests Claude's model and normal project loading.
+
+### What is protected
+
+- The Windows store uses [DPAPI CurrentUser](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) with additional entropy derived by PBKDF2-HMAC-SHA256 from the unsaved unlock phrase and a random 16-byte salt (600,000 iterations). Access rules at creation restrict the directory and saved login to the owner. The record includes the approved certificate digest. Enrollment verifies the supplied login first. The unlock phrase never goes to the Node child.
+- The [owner process](scripts/inbox-owner.mjs) receives the Bridge login over private stdin. Credentials must be usable in that process's memory during the session. Each accepted request obtains a new pinned read-only observation. The owner serves only a fixed count operation on an ephemeral IPv4 loopback port. The [MCP adapter](scripts/live-counts.mjs) reads a short-lived random grant from `ProtonReader/session.v1`. That file contains no Bridge credentials or mailbox data. Treat it as private.
+- This grant permits **any local process able to read that file** to request counts during the window. It does not authenticate the identity of an AI host. This is a separate passphrase and limited interface within one Windows account. It does not protect against a compromised account, keylogger, modified launcher or process-memory access. Keep it locked except while testing. Local encryption cannot invalidate a credential previously disclosed elsewhere.
+- The MCP result includes only the source, INBOX scope, read-only flag, observation time in UTC, total, unread and unknown upstream sync. Host or model history can retain these aggregates. Do not infer individual flag stability, a complete upstream sync, sender activity or account-wide totals. Missing or outdated results mean unavailable. Never report them as zero.
+
+**Troubleshooting.** For STORE, PROFILE, UNLOCK or SAVE, leave the existing record intact and check profile, permissions, certificate and phrase privately. PHRASE means the unlock entries must match and differ from the Bridge password. For LOCAL, first check for an open owner window. A forced shutdown can leave a grant file until the 25-minute limit expires. No automatic retry or broader fallback occurs. For the other codes, see the table below.
+
 ## Windows count check
 
 The optional [operator script](scripts/Check-Bridge.ps1) checks one folder on a local Windows installation. Run it yourself in a private, normal 64-bit PowerShell console with a trusted checkout, no transcript and no screen sharing. This test supports signed Proton Mail Bridge in its default Program Files location, IPv4 loopback on IMAP port 1143 with STARTTLS, and the signed OpenAI Windows Codex Node runtime (24 or later) in the user profile. There is no need to export the Bridge private key, install system trust, run as administrator or change the script execution policy.
@@ -184,6 +227,6 @@ Credentials travel by a private stdin pipe to a short-lived process with a minim
 
 ## Test boundary and rollback
 
-The MCP session uses [an in-memory mailbox](src/mailbox.mjs). [The wire tests](test/wire.test.mjs) use a narrow, fixture-only adapter for disposable IMAP traffic. They check STARTTLS and implicit TLS, bounded headers, a selected inline MIME section and unchanged flags. The [inspection module](src/bridge-connection.mjs) supports the separate Windows check and disposable loopback tests. It verifies the certificate chain, IP address, pinned leaf and encrypted capabilities before requesting credentials from its caller. It checks read-only mailbox status, optionally inventories a finite interval of at most 250 UID positions, then logs out. The owner may supply a fixed interval or a planner receiving the observed generation and UID ceiling. The [monitor fixture](test/bridge-monitor.test.mjs) uses one login per poll and retains the last good checkpoint on uncertain results. The interval limits the response size. A Bridge search may still scan the folder. The sample server never imports the inspector. Only the operator command supports live counts. The automated tests use disposable credentials and cannot establish trust for a real installation. See [the test record](VALIDATION.md).
+The MCP session uses [an in-memory mailbox](src/mailbox.mjs). [The wire tests](test/wire.test.mjs) use a narrow, fixture-only adapter for disposable IMAP traffic. They check STARTTLS and implicit TLS, bounded headers, a selected inline MIME section and unchanged flags. The [inspection module](src/bridge-connection.mjs) supports the separate Windows check and disposable loopback tests. It verifies the certificate chain, IP address, pinned leaf and encrypted capabilities before requesting credentials from its caller. It checks read-only mailbox status, optionally inventories a finite interval of at most 250 UID positions, then logs out. The owner may supply a fixed interval or a planner receiving the observed generation and UID ceiling. The [monitor fixture](test/bridge-monitor.test.mjs) uses one login per poll and retains the last good checkpoint on uncertain results. The interval limits the response size. A Bridge search may still scan the folder. The sample server never imports the inspector. Only the private Windows operator enables live counts. The automated tests use disposable credentials and cannot establish trust for a real installation. See [the test record](VALIDATION.md).
 
 Stop the process to discard the sample and any pending actions. No application registration, global package installation or background service is required. If you added a host configuration, remove only the sample entry. The root project remains subject to its own setup and [MIT license](../../LICENSE).

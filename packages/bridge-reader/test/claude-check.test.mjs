@@ -24,7 +24,7 @@ function reject(t,paths,status,expected){
 
 test('Claude check requires explicit absolute paths to both components',t=>{
   const usage='Supply absolute paths to the Desktop-managed Claude executable and the Claude Agent SDK directory.'
-  for(const paths of [()=>[],cwd=>['claude.exe',cwd],cwd=>[cwd,'sdk']]) reject(t,paths,2,usage)
+  for(const paths of [()=>[],cwd=>['claude.exe',cwd],cwd=>[cwd,'sdk'],cwd=>[cwd,cwd,'--unknown'],cwd=>[cwd,'sdk','--counts']]) reject(t,paths,2,usage)
 })
 
 test('Claude check fails without falling back to another binary or printing the missing path',t=>{

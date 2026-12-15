@@ -2,7 +2,7 @@
 
 **Baseline** · upstream `c081b3d166732bbad9714f98b0e704cd6b770ddc` · isolated Node 24.22.1 · Windows · no runtime package dependencies
 
-**0.2.0 result** · 255 automated tests passed on Windows, 0 failed, 0 skipped. The optional MCP SDK exercise also passed. Run the [commands in the README](README.md) from this package. Mail data and mailbox effects are simulated. The host observations below come from installed clients.
+**0.2.0 result** · 273 automated tests passed on Windows, 0 failed, 0 skipped. The optional MCP SDK exercise also passed. Run the [commands in the README](README.md) from this package. Mail data and mailbox effects are simulated. The host observations below come from installed clients.
 
 ## Corrections and evaluation limits
 
@@ -48,6 +48,12 @@ The earlier [agent evaluation revision](https://github.com/rcesaret/proton-mail-
 [Read-only connection tests](test/bridge-connection.test.mjs) add 44 cases using disposable certificates, fake credentials and a loopback fixture. They exercise TLS and STARTTLS, refusal before credential retrieval, read-only mailbox selection, bounded and zero-width UID checks, response validation, rechecks and logout. The adapter rejects unsupported protocol forms, including many legitimate mailbox names. A complete UID range says nothing about how far a Bridge has synchronized. No live baseline, mail body, message flag change, SMTP submission or certificate enrollment is part of this check.
 
 [Three monitor integration cases](test/bridge-monitor.test.mjs) connect a fixture-only collector to the checkpoint code. They cover restart at the 250-position boundary, frozen coverage, replay and acknowledgment, a zero-width interval, conflicting observations and a deferred initial baseline. Synchronization readiness is an independent simulated input. A real collector needs separate evidence that the initial import has ended, because historical mail can receive new UIDs.
+
+### Owner-authorized agent count checks
+
+The [Windows storage test](test/owner-store.test.mjs) uses disposable login fields and an isolated test directory. It covers round-trip protection, changed pin, incorrect phrase, damaged records, refusal to overwrite and owner permissions. The [session tests](test/inbox-owner.test.mjs) connect a disposable IMAP fixture through the owner to the client. They verify independent reads, grant expiry, cancellation, quota, bad tokens, concurrent launch refusal, cleanup and selection of INBOX only. The [MCP client tests](test/live-counts.test.mjs) verify closed-session behavior, protocol limits, freshness, error redaction and the one-tool contract. [Project tests](test/setup-counts-project.test.mjs) exercise clean discovery and refusal of extra tools and invalid observations.
+
+An additional Windows Codex app-server rehearsal used a disposable profile. Two fresh invocations returned different expected synthetic totals. The third invocation after locking failed without a count. This verifies the native transport and fresh observations without inference. Real host tests require the operator's private login. Do not publish real results, session files, timestamps identifying user activity or host transcripts here.
 
 ### Optional Windows owner check
 
@@ -101,4 +107,4 @@ At 250 records the reduced count projection used about 51% fewer bytes. A repeat
 3. Only after separate authorization, compare a selected folder with Proton and verify unread state. Deliberately approve individual text disclosure. Keep server credentials outside the model, command history, client JSON and synchronized directories.
 4. Test monitoring and retained state with an explicit retention policy. Keep filters manual. Approve organization, new drafts and sending separately. Any uncertain real delivery would need reconciliation before another attempt.
 
-The synthetic server has no live mailbox connection. The separate owner check makes a one-time IMAP connection. Neither component provides an SMTP configuration, public listener or background daemon.
+The synthetic server has no live mailbox connection. The separate owner check uses one IMAP login. Agent sessions use a temporary local count service, with a validation login and a new read-only login per accepted call. Neither mode provides SMTP configuration, a public listener or an unattended daemon.

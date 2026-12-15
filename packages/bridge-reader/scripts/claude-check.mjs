@@ -9,6 +9,8 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 
 const paths=process.argv.slice(2)
+const counts=paths.length===3 && paths[2]==='--counts'
+if(counts)paths.pop()
 if(paths.length!==2 || !paths.every(isAbsolute)){
   console.error('Supply absolute paths to the Desktop-managed Claude executable and the Claude Agent SDK directory.')
   process.exit(2)
@@ -26,8 +28,9 @@ async function check(){
   assert.match(relative(parent,exe),/^\d+\.\d+\.\d+\\[a-f0-9]+\\claude\.exe$/i)
   assert.equal(json(join(sdk,'package.json')).name,'@anthropic-ai/claude-agent-sdk')
   const {version}=json(new URL('../package.json',import.meta.url))
-  const reader=fileURLToPath(new URL('../src/stdio.mjs',import.meta.url))
-  const mcpServers={proton_sample:{type:'stdio',command:realpathSync(process.execPath),args:[reader,'metadata']}}
+  const name=counts?'proton_readonly':'proton_sample'
+  const reader=fileURLToPath(new URL(counts?'./live-counts.mjs':'../src/stdio.mjs',import.meta.url))
+  const mcpServers={[name]:{type:'stdio',command:realpathSync(process.execPath),args:counts?[reader]:[reader,'metadata']}}
   phase='SDK loading'
   const {query}=await import(pathToFileURL(join(sdk,'sdk.mjs')))
   assert(!closing)
@@ -59,11 +62,11 @@ async function check(){
     const servers=await session.mcpServerStatus()
     if(!servers.length || servers[0].status==='pending'){await delay(300);continue}
     const [server]=servers
-    assert(child?.pid && servers.length===1 && server.name==='proton_sample')
+    assert(child?.pid && servers.length===1 && server.name===name)
     assert.equal(server.status,'connected')
     assert.equal(server.serverInfo.name,'bridge-reader')
     assert.equal(server.serverInfo.version,version)
-    assert.deepEqual(server.tools.map(t=>t.name).sort(),['mail_count','mail_list','mail_status'])
+    assert.deepEqual(server.tools.map(t=>t.name).sort(),counts?['proton_inbox_counts']:['mail_count','mail_list','mail_status'])
     return
   }
 }
@@ -87,4 +90,4 @@ try{
   try{if(root) rmSync(root,{recursive:true,force:true,maxRetries:4,retryDelay:200})}
   catch{console.error('Could not remove the temporary Claude check directory.');process.exitCode=1}
 }
-if(!process.exitCode) console.log('Desktop-managed Claude Code discovered the three synthetic metadata tools. No model turn or tool execution.')
+if(!process.exitCode) console.log('Desktop-managed Claude Code discovered '+(counts?'only the Inbox count tool':'the three synthetic metadata tools')+'. No model turn or tool execution.')

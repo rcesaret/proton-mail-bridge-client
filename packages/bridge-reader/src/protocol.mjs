@@ -49,6 +49,8 @@ async function* frames(input) {
 // Reflect only fixed guidance derived from the requested operation. Neither
 // exception text nor distinctions between unknown, foreign and stale IDs escape.
 function guidance(name, args) {
+  if (name === "proton_inbox_counts")
+    return "Inbox counts unavailable. This tool accepts no arguments and requires an active owner session. Do not report zero, retry, look for credentials or try another connection.";
   if (name === "mail_read_text" || name === "mail_extract")
     return "Read unavailable. A current handle and one-use owner selection are required. Check mail_status. Never retry automatically.";
   if (args.cursor || args.continuation)

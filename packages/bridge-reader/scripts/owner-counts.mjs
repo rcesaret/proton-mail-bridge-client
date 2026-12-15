@@ -26,7 +26,7 @@ async function line(socket){
 // This first socket has no login path. Collect a *candidate* public leaf
 // and keep the exact established four-tuple alive for Windows attribution.
 // No application data is sent on the untrusted TLS session.
-async function identify(port,authorize){
+export async function identify(port,authorize){
   let peer=net.connect({host,port,family:4})
   const timer=setTimeout(()=>peer.destroy(),20000)
   try{
@@ -94,8 +94,20 @@ export async function runOwnerCheck({port=1143,read,write}){
 
 async function main(){
   check(process.argv.length===3 && process.argv[2]==='--owner-pipe' && !process.stdin.isTTY && !process.stdout.isTTY)
+  const read=privateInput()
+  const timeout=setTimeout(()=>process.exit(2),10*60_000)
+  try{
+    const success=await runOwnerCheck({read,write:text=>process.stdout.write(text+'\n')})
+    if(!success)process.exitCode=1
+  }finally{
+    clearTimeout(timeout)
+    process.stdin.destroy()
+  }
+}
+
+export function privateInput(){
   const stream=process.stdin.iterator({destroyOnReturn:false})
-  async function read(){
+  return async function read(){
     let buffer=''
     while(buffer.length<4096){
       const {value,done}=await stream.next()
@@ -109,14 +121,6 @@ async function main(){
       }
     }
     check(false)
-  }
-  const timeout=setTimeout(()=>process.exit(2),10*60_000)
-  try{
-    const success=await runOwnerCheck({read,write:text=>process.stdout.write(text+'\n')})
-    if(!success)process.exitCode=1
-  }finally{
-    clearTimeout(timeout)
-    process.stdin.destroy()
   }
 }
 

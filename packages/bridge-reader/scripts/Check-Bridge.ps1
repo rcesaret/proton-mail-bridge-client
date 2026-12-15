@@ -1,7 +1,7 @@
 # Windows PowerShell 5.1 or newer. Run directly in your own local console.
 # The trust check and the login run on separate connections.
 [CmdletBinding()]
-param([switch]$CheckOnly)
+param([switch]$CheckOnly, [switch]$AgentSession)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -10,7 +10,24 @@ $stage = 'RUNTIME'
 $worker = $null
 $login = $null
 $secret = $null
+$phrase = $null
+$repeatPhrase = $null
 $exitCode = 1
+
+function Test-SameField([SecureString]$First, [SecureString]$Second) {
+    if ($First.Length -ne $Second.Length) { return $false }
+    $a = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($First)
+    try {
+        $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Second)
+        try {
+            $diff = 0
+            for ($i=0; $i -lt $First.Length; $i++) {
+                $diff = $diff -bor ([Runtime.InteropServices.Marshal]::ReadInt16($a,2*$i) -bxor [Runtime.InteropServices.Marshal]::ReadInt16($b,2*$i))
+            }
+            return ($diff -eq 0)
+        } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
+    } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($a) }
+}
 
 function Assert-SignedProgram([string]$Path, [string[]]$Publishers) {
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
@@ -60,7 +77,7 @@ function Read-BridgeReply {
     $pending = $worker.StandardOutput.ReadLineAsync()
     if (-not $pending.Wait(30000)) { throw 'Timeout' }
     $reply = $pending.Result
-    if ($reply -cmatch '^STOP (PROBE|OWNER|INPUT|CHECK|CONFIG|CONNECT|STARTTLS|TLS|CAPABILITY|CREDENTIALS|LOGIN|STATUS|EXAMINE|UNSELECT|RECHECK|LOGOUT|TIMEOUT)$') {
+    if ($reply -cmatch '^STOP (PROBE|OWNER|INPUT|CHECK|CONFIG|CONNECT|STARTTLS|TLS|CAPABILITY|CREDENTIALS|LOGIN|STATUS|EXAMINE|UNSELECT|RECHECK|LOGOUT|TIMEOUT|ENABLE|LOCAL|CLEANUP)$') {
         $script:stage = $Matches[1]
         throw 'Stopped'
     }
@@ -89,8 +106,20 @@ try {
     if ((Get-Item -LiteralPath $node).VersionInfo.FileMajorPart -lt 24) { throw 'Unsupported runtime' }
     $stage = 'SOURCE'
     $source = Join-Path $PSScriptRoot 'owner-counts.mjs'
-    Assert-ReaderSource $source '45e391d36917c7ac23ec6cef0c95c044afeac0ebe1c1878c793aa88c0d8da551'
+    Assert-ReaderSource $source '38d129adebba2868848544b9e873654197254ae387e3dbbc2fa7163d7313c438'
     Assert-ReaderSource (Join-Path $PSScriptRoot '..\src\bridge-connection.mjs') '4d2c6f311a48a01b2170b8c06fa87a2177ed95e58c86d4901f553bb7535e64e5'
+    if ($AgentSession) {
+        $source = Join-Path $PSScriptRoot 'inbox-owner.mjs'
+        $store = Join-Path $PSScriptRoot 'OwnerStore.ps1'
+        Assert-ReaderSource $source '51db9deba19ccf85f1d4fcc04d645c0bb4ac36a6cc5ddcfb80b992d5894fd4e0'
+        Assert-ReaderSource $store 'a550dc45b26e1b84cb5535f5d63d9c77ff4f652b5d33bf2467d2c7c48842afdc'
+        . $store
+        $stage = 'PROFILE'
+        $homeDir = [Environment]::GetFolderPath('UserProfile')
+        if ((Join-Path $homeDir 'AppData\Local') -ne [Environment]::GetFolderPath('LocalApplicationData')) {
+            throw 'Unexpected profile path'
+        }
+    }
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $node
     $start.Arguments = '"' + $source + '" --owner-pipe'
@@ -102,6 +131,7 @@ try {
     $start.WorkingDirectory = $PSScriptRoot
     $start.EnvironmentVariables.Clear()
     $start.EnvironmentVariables['SystemRoot'] = [Environment]::GetFolderPath('Windows')
+    if ($AgentSession) { $start.EnvironmentVariables['USERPROFILE'] = $homeDir }
     $stage = 'PROBE'
     $worker = [Diagnostics.Process]::Start($start)
     $probe = Read-BridgeReply
@@ -109,13 +139,79 @@ try {
     $stage = 'OWNER'
     Confirm-BridgeOwner ([int]$Matches[1]) $worker.Id
     Write-BridgeRequest 'VERIFIED'
-    if ((Read-BridgeReply) -cne 'READY') { throw 'Not ready' }
+    $ready = Read-BridgeReply
+    if ($AgentSession) {
+        if ($ready -cnotmatch '^READY ([a-f0-9]{64})$') { throw 'Missing verified identity' }
+        $pin = $Matches[1]
+    } elseif ($ready -cne 'READY') { throw 'Not ready' }
     Write-Host 'Verified the signed Proton Mail Bridge process on 127.0.0.1 port 1143 (STARTTLS).'
     if ($CheckOnly) {
         Write-BridgeRequest 'STOP'
         if ((Read-BridgeReply) -cne 'STOPPED') { throw 'Incomplete' }
         if (-not $worker.WaitForExit(4000) -or $worker.ExitCode -ne 0) { throw 'Incomplete exit' }
         Write-Host 'PREFLIGHT OK. No login was attempted.'
+    } elseif ($AgentSession) {
+        Write-Host 'Allow local apps with this session grant to read INBOX totals and unread counts.'
+        Write-Host '12 requests maximum, 25 minutes. No headers, bodies, message lists, writes or sending.'
+        Write-Host 'Codex and Claude may retain the counts and times in their chat histories.'
+        $stage = 'STORE'
+        $enrolled = Test-OwnerStore
+        if ($enrolled) {
+            $stage = 'UNLOCK'
+            $phrase = Read-Host 'Local unlock phrase (masked)' -AsSecureString
+            $record = Read-OwnerStore -Pin $pin -Phrase $phrase
+            $login = $record.Username
+            $secret = $record.Password
+        } else {
+            Write-Host 'First use. Use the existing Mailbox details from Bridge. Never enter your Proton account password.'
+            Write-Host 'Your sign-in will be encrypted for this Windows user after verification.'
+            $stage = 'INPUT'
+            $login = Read-Host 'Bridge username (masked)' -AsSecureString
+            $secret = Read-Host 'Existing Bridge-generated password (masked)' -AsSecureString
+            if ($login.Length -lt 1 -or $login.Length -gt 254 -or $secret.Length -lt 1 -or $secret.Length -gt 256) {
+                throw 'Invalid length'
+            }
+            $stage = 'PHRASE'
+            Write-Host 'Choose a separate strong local unlock phrase (14+ characters). Save it in your password manager.'
+            $phrase = Read-Host 'New local unlock phrase (masked)' -AsSecureString
+            $repeatPhrase = Read-Host 'Repeat local unlock phrase (masked)' -AsSecureString
+            if ($phrase.Length -lt 14 -or $phrase.Length -gt 1024 -or
+                -not (Test-SameField $phrase $repeatPhrase) -or (Test-SameField $phrase $secret)) {
+                throw 'Invalid or mismatched local unlock phrase'
+            }
+            $repeatPhrase.Dispose()
+            $repeatPhrase = $null
+        }
+        $stage = 'CHECK'
+        Write-BridgeRequest (ConvertTo-Json -Compress -InputObject @{
+            username = [Net.NetworkCredential]::new('', $login).Password
+            password = [Net.NetworkCredential]::new('', $secret).Password
+        })
+        if ((Read-BridgeReply) -cne 'VALIDATED') { throw 'Login verification failed' }
+        if (-not $enrolled) {
+            $stage = 'SAVE'
+            Save-OwnerStore -Username $login -Password $secret -Pin $pin -Phrase $phrase
+            Write-Host 'Encrypted login saved locally.'
+        }
+        $login.Dispose()
+        $secret.Dispose()
+        $phrase.Dispose()
+        $login = $null
+        $secret = $null
+        $phrase = $null
+        $stage = 'ENABLE'
+        Write-BridgeRequest 'ENABLE'
+        if ((Read-BridgeReply) -cne 'RUNNING') { throw 'No active session' }
+        Write-Host 'SESSION READY. Leave this window open. Press Enter to end access early.'
+        while (-not $worker.WaitForExit(250)) {
+            if ([Console]::KeyAvailable -and [Console]::ReadKey($true).Key -eq 'Enter') {
+                Write-BridgeRequest 'STOP'
+                break
+            }
+        }
+        $ended = Read-BridgeReply
+        if ($ended -cnotmatch '^ENDED (CLOSED|EXPIRED|LIMIT)$') { throw 'Unexpected end' }
+        Write-Host 'Session ended. The local login is locked.'
     } else {
         $stage = 'INPUT'
         Write-Host 'One read-only check. No headers, bodies, changes or message lists.'
@@ -155,10 +251,15 @@ try {
 } catch {
     Write-Host "STOP $stage. No retry. Share only this code."
 } finally {
+    if ($null -ne $phrase) { $phrase.Dispose() }
+    if ($null -ne $repeatPhrase) { $repeatPhrase.Dispose() }
     if ($null -ne $login) { $login.Dispose() }
     if ($null -ne $secret) { $secret.Dispose() }
     if ($null -ne $worker) {
-        if (-not $worker.HasExited) { $worker.Kill() }
+        if (-not $worker.HasExited) {
+            try { $worker.StandardInput.Close() } catch {}
+            if (-not $worker.WaitForExit(2000)) { $worker.Kill() }
+        }
         $worker.Dispose()
     }
 }
