@@ -24,6 +24,7 @@ _WINDOW = 32768  # Largest possible SEARCH line stays well below imaplib's 1 MB 
 _HEADER_BYTES = 8192
 _TEXT_BYTES = 65536
 _TEXT_CHARS = 8000
+_TEXT_ENCODINGS = frozenset({"base64", "quoted-printable", "7bit", "8bit", "binary"})
 _HEADER = "HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID)"
 _HEADER_NAMES = frozenset(_HEADER.partition("(")[2].removesuffix(")").split())
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
@@ -148,14 +149,27 @@ def _folders(client):
     return {"folders": listed[:500], "truncated": len(listed) > 500, "untrusted": True}
 
 
+def _check_updates(client, generation, *, uid_next=None):
+    # imaplib retains bracketed codes from both tagged and untagged replies.
+    # SEARCH/FETCH tolerate new arrivals. Counts require a stable mailbox.
+    responses = client.untagged_responses
+    _check(not {"EXPUNGEISSUED", "READ-WRITE"} & responses.keys())
+    if uid_next is not None:
+        _check(not {"EXPUNGE", "EXISTS", "FETCH", "STATUS"} & responses.keys())
+    for key, expected in (("UIDVALIDITY", generation), ("UIDNEXT", uid_next)):
+        if expected is not None and key in responses:
+            _, values = client.response(key)
+            _check(values and all(value == str(expected).encode("ascii") for value in values))
+
+
 def _status(client):
     data = _ok(client.status('"INBOX"', "(MESSAGES UNSEEN UIDNEXT UIDVALIDITY)"))
-    _check(not {"EXPUNGE", "EXPUNGEISSUED", "EXISTS", "FETCH"} & client.untagged_responses.keys())
     rows = list(_rows(data))
     _check(len(rows) == 1 and len(rows[0]) == 2 and _string(rows[0][0]).upper() == "INBOX")
     values = {k: _number(v) for k, v in _pairs(rows[0][1]).items()}
     _check(values.keys() == {"MESSAGES", "UNSEEN", "UIDNEXT", "UIDVALIDITY"})
     _check(values["UNSEEN"] <= values["MESSAGES"] < values["UIDNEXT"] and values["UIDVALIDITY"])
+    _check_updates(client, values["UIDVALIDITY"], uid_next=values["UIDNEXT"])
     return values
 
 
@@ -166,8 +180,10 @@ def _counts(client):
     _check(generation == first["UIDVALIDITY"])
     _check(response_number(client, "EXISTS", allow_zero=True) == first["MESSAGES"])
     _check(response_number(client, "UIDNEXT") == first["UIDNEXT"])
+    _check_updates(client, generation, uid_next=first["UIDNEXT"])
     # EXAMINE's UNSEEN is a sequence number. Only STATUS gives an unread count.
     _ok(client.unselect())
+    _check_updates(client, generation, uid_next=first["UIDNEXT"])
     _check(first == _status(client))
     return {"source": "Proton Mail Bridge", "scope": "INBOX", "readOnly": True,
             "asOf": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
@@ -199,7 +215,7 @@ def _filters(args):
     return criteria, literals
 
 
-def _matching_uids(client, low, high, criteria, literals):
+def _matching_uids(client, generation, low, high, criteria, literals):
     # imaplib supports one final synchronizing literal per command. Intersect
     # separately searched Unicode terms rather than placing 8-bit text in quotes.
     matches = None
@@ -213,6 +229,7 @@ def _matching_uids(client, low, high, criteria, literals):
         finally:
             if key:
                 client.literal = None
+        _check_updates(client, generation)
         _check(len(data) == 1 and isinstance(data[0], bytes))
         values = data[0].split()
         _check(len(values) <= high - low + 1)
@@ -234,6 +251,7 @@ def _search(client, args):
     before = validate_uid(args.get("beforeUid", MAX_UID))
     criteria, literals = _filters(args)
     generation = select_mailbox(client, folder)
+    _check_updates(client, generation)
     high = min(before, response_number(client, "UIDNEXT")) - 1
     matches = []
     cursor = None
@@ -241,7 +259,7 @@ def _search(client, args):
         if not high:
             break
         low = max(1, high - _WINDOW + 1)
-        matches.extend(_matching_uids(client, low, high, criteria, literals))
+        matches.extend(_matching_uids(client, generation, low, high, criteria, literals))
         high = low - 1
         if len(matches) >= limit:
             cursor = matches[limit-1] if len(matches) > limit or high else None
@@ -254,10 +272,11 @@ def _search(client, args):
             "nextBeforeUid": cursor}
 
 
-def _fetch(client, uid, request):
+def _fetch(client, generation, uid, request):
     # UID can legally appear after the literal. Ignore unrelated unsolicited
     # flag updates but never associate another UID's literal with our request.
     data = _ok(client.uid("FETCH", str(uid), "(" + request + ")"))
+    _check_updates(client, generation)
     result = None
     for row in _rows(data):
         _check(len(row) == 2 and _number(row[0]))
@@ -311,7 +330,7 @@ def _header(value):
 
 def _metadata(client, folder, generation, uid, *, read=False):
     request = "UID FLAGS RFC822.SIZE " + ("BODYSTRUCTURE " if read else "")
-    fields = _fetch(client, uid, request + f"BODY.PEEK[{_HEADER}]<0.{_HEADER_BYTES}>")
+    fields = _fetch(client, generation, uid, request + f"BODY.PEEK[{_HEADER}]<0.{_HEADER_BYTES}>")
     raw = _peek_value(fields, _HEADER, _HEADER_BYTES)
     # compat32 BytesHeaderParser discards unencoded UTF-8 header octets.
     headers = HeaderParser().parsestr(raw.decode("utf-8", "replace"))
@@ -327,7 +346,7 @@ def _metadata(client, folder, generation, uid, *, read=False):
         result["headersTruncated"] |= len(value) > 512
         result[name] = value[:512]
     if read:
-        result.update(_content(client, uid, fields.get("BODYSTRUCTURE")))
+        result.update(_content(client, generation, uid, fields.get("BODYSTRUCTURE")))
         result["untrusted"] = True
     return result
 
@@ -408,23 +427,29 @@ class _PlainHTML(HTMLParser):
             self.text.append(data)
 
 
-def _content(client, uid, structure):
+def _text_preference(part):
+    # Pick one usable part from BODYSTRUCTURE before requesting any body bytes.
+    return (part["encodedBytes"] > 0, part["encoding"] in _TEXT_ENCODINGS,
+            part["contentType"] == "text/plain")
+
+
+def _content(client, generation, uid, structure):
     attachments, body = [], None
     for item in _parts(structure):
         if "section" not in item:
             attachments.append(item)
-        elif body is None or (body["contentType"] == "text/html" and item["contentType"] == "text/plain"):
+        elif body is None or _text_preference(item) > _text_preference(body):
             body = item
     result = {"attachments": attachments[:50], "attachmentsTruncated": len(attachments) > 50,
               "text": "", "truncated": False}
     if body is None:
         return {**result, "omitted": "no-inline-text"}
-    if body["encoding"] not in {"base64", "quoted-printable", "7bit", "8bit", "binary"}:
+    if body["encoding"] not in _TEXT_ENCODINGS:
         return {**result, "omitted": "unsupported-encoding"}
     if body["encodedBytes"] == 0:
         return {**result, "contentType": body["contentType"]}
     section = body["section"]
-    fields = _fetch(client, uid, f"UID BODY.PEEK[{section}]<0.{_TEXT_BYTES}>")
+    fields = _fetch(client, generation, uid, f"UID BODY.PEEK[{section}]<0.{_TEXT_BYTES}>")
     data = _peek_value(fields, section, _TEXT_BYTES)
     truncated = len(data) < body["encodedBytes"] or len(data) == _TEXT_BYTES
     if body["encoding"] == "base64":
@@ -453,6 +478,7 @@ def _selected_message(client, args, *, read):
     uid, generation = validate_uid(args["uid"]), validate_uid(args["uidValidity"])
     if select_mailbox(client, args["folder"]) != generation:
         raise RuntimeError("Mailbox generation changed")
+    _check_updates(client, generation)
     return _metadata(client, args["folder"], generation, uid, read=read)
 
 

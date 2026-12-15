@@ -76,6 +76,12 @@ class CompositionTests(unittest.TestCase):
         self.assertEqual(parsed.get_content_type(), "text/plain")
         self.assertEqual(parsed.get_content_charset(), "utf-8")
         self.assertEqual(parsed.get_content().replace("\r\n", "\n"), body + "\n")
+        lines = preview(msg).splitlines()
+        self.assertEqual(lines[1:5], [
+            "Recipients: 1 (To 1, Cc 0, Bcc 0)", "To: recipient@example.org",
+            "Cc: (none)", "Bcc: (none)",
+        ])
+        self.assertIn("| Bcc: untrusted@example.com", lines)
 
     def test_untrusted_input_cannot_supply_or_inject_headers(self):
         for field in ("from", "sender", "replyTo", "headers", "attachments", "confirm", "html"):
@@ -128,8 +134,13 @@ class CompositionTests(unittest.TestCase):
             **ARGS, "subject": "Title\u202e!", "body": "A\nB\x1b[2J\t\u2066\u2028\\u2066",
         })
         text = preview(msg)
-        for field in ("From", "To", "Cc", "Bcc", "Date", "Message-ID", "Content-Type"):
+        for field in ("From", "Date", "Message-ID", "Content-Type"):
             self.assertIn(f"{field}: {msg[field]}", text)
+        self.assertEqual(text.splitlines()[1:6], [
+            "Recipients: 4 (To 2, Cc 1, Bcc 1)",
+            "To: first+tag@example.org", "To: next@example.org",
+            "Cc: other@example.com", "Bcc: hidden@example.net",
+        ])
         self.assertIn(r"Subject: Title\u202e!", text)
         self.assertTrue(text.endswith("| A\n" + r"| B\x1b[2J\t\u2066\u2028\\u2066"))
         for char in ("\x1b", "\r", "\t", "\u2066", "\u2028", "\u202e"):
@@ -169,6 +180,21 @@ class DraftTests(unittest.TestCase):
 
 
 class DeliveryTests(unittest.TestCase):
+    def test_all_fifty_long_recipients_match_reviewed_lines_and_envelope(self):
+        domain = ".".join(["a" * 63, "b" * 63, "c" * 61])
+        addresses = [f"{n:02}" + "x" * 62 + "@" + domain for n in range(50)]
+        msg = build_message(LOGIN, {
+            **ARGS, "to": addresses[:46], "cc": addresses[46:48], "bcc": addresses[48:],
+        })
+        lines = preview(msg).splitlines()
+        self.assertEqual(lines[1], "Recipients: 50 (To 46, Cc 2, Bcc 2)")
+        fields = ["To"] * 46 + ["Cc"] * 2 + ["Bcc"] * 2
+        self.assertEqual(lines[2:52], [f"{field}: {addr}" for field, addr in zip(fields, addresses)])
+        self.assertTrue(lines[52].startswith("Subject: "))
+        smtp = FakeSMTP({})
+        self.assertEqual(deliver(smtp, msg)["accepted"], 50)
+        self.assertEqual(smtp.calls[0][1], [line.split(": ", 1)[1] for line in lines[2:52]])
+
     def test_envelope_includes_bcc_wire_omits_it(self):
         smtp = FakeSMTP({})
         msg = build_message(LOGIN, ARGS)

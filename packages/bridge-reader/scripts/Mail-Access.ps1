@@ -12,11 +12,11 @@ $env:PSModulePath = Join-Path $PSHOME 'Modules'
 $files = @{
     'OwnerStore.ps1' = 'fe52d5ca5651bfbc2c7d39471eed40fc54817892ac17699c16fc50f05daf4f5a'
     'Mail-Broker.ps1' = '8a862aaab31714966e744970fdf6b0a1104ebd21f148b9ac241f967ad049d353'
-    'Mail-Consent.ps1' = 'cea6e972afbb402c30423c7b2ac6ffd451685556dc51926c906d44ab5ff0bf49'
-    'mail_worker.py' = '05aa518a738167dc709e077f38272445b924fdb881031bbacd9d22fa505c3769'
+    'Mail-Consent.ps1' = '4459c0f39393bb676f70c1301be54751a560d6d22a86d9dfb2f855c16ae13882'
+    'mail_worker.py' = '7a6a7c63ed219f7e3d412dd97564039a82b3aa452a0719fb6d75abf43b00deba'
     'mail_common.py' = '5bab72437b300cfca910125abf120056382201425a9386c6ce854206e66a16c4'
-    'mail_read.py' = 'd161000813b205cf0c970124616c942412df439de8f62a2049992d5982b4bc43'
-    'mail_compose.py' = '7b17ab0bd801b2bcf4a944c68f9c27eba9b35d25d4a670a12bd601a9e17d7513'
+    'mail_read.py' = 'f04a40bcec9a06cbeec30474881b4aa804ae220c4927314922c292f22505d36f'
+    'mail_compose.py' = '4316421963edf753549c16cb70cd55de2e6dce147374bc23c7b6ba8315cb985d'
     'mail_actions.py' = '7585437e0ac7645f577681bec7f90ba167f3c9d828bb2b427bbd09a823fd65e5'
 }
 $enrollment = @{

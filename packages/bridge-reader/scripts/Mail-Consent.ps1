@@ -27,6 +27,17 @@ function Get-MailConsentPreview([string]$Kind, [string]$Preview) {
     }
 }
 
+function Set-MailPreviewText($Box, [string]$Text) {
+    # Wrap visually only. The approval check compares the original line breaks.
+    $Box.Multiline = $true
+    $Box.WordWrap = $true
+    $Box.ScrollBars = 'Vertical'
+    $Box.ReadOnly = $true
+    $Box.ShortcutsEnabled = $false
+    $Box.MaxLength = $Text.Length
+    $Box.Text = $Text
+}
+
 function Test-MailConsentDecision([bool]$Approved, [bool]$Reviewed, [long]$Elapsed,
                                   [string]$Expected, [string]$Displayed) {
     return ($Approved -and $Reviewed -and $Elapsed -ge 0 -and $Elapsed -lt 55000 -and
@@ -100,14 +111,8 @@ function Confirm-MailAction([string]$Kind, [string]$Preview) {
         $mono = [Drawing.Font]::new('Consolas', 10)
         $box.Font = $mono
         $box.Dock = 'Fill'
-        $box.Multiline = $true
-        $box.WordWrap = $false
-        $box.ScrollBars = 'Both'
-        $box.ReadOnly = $true
-        $box.ShortcutsEnabled = $false
         $box.BackColor = [Drawing.SystemColors]::Window
-        $box.MaxLength = $content.Text.Length
-        $box.Text = $content.Text
+        Set-MailPreviewText $box $content.Text
         $layout.Controls.Add($box, 0, 3)
 
         $review = [Windows.Forms.CheckBox]::new()

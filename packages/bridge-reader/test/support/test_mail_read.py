@@ -53,6 +53,8 @@ class ScriptedIMAP(imaplib.IMAP4):
                 raise AssertionError(f"Expected {expected!r}, got {command!r}")
         status = b"OK [READ-ONLY] examined" if command.startswith(b"EXAMINE ") else b"OK done"
         literal = None
+        if isinstance(reply, dict):
+            status, reply = reply["status"], reply["data"]
         if isinstance(reply, tuple):
             literal, reply = reply
         if reply in (b"NO", b"BAD"):
@@ -172,6 +174,21 @@ class ReadTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 execute(self.client((STATUS, COUNTS), *steps), "proton_inbox_counts", {})
 
+    def test_counts_reject_conflicting_codes_at_each_boundary(self):
+        for code in (b"UIDVALIDITY 400", b"UIDNEXT 200", b"READ-WRITE"):
+            update = b"* OK [" + code + b"] changed\r\n"
+            for steps in (((STATUS, COUNTS + update),),
+                          ((STATUS, COUNTS), examine(), ("UNSELECT", update)),
+                          ((STATUS, COUNTS), examine(), ("UNSELECT", b""), (STATUS, COUNTS + update))):
+                with self.subTest(code=code, boundary=steps[-1][0], length=len(steps)):
+                    with self.assertRaises(RuntimeError):
+                        execute(self.client(*steps), "proton_inbox_counts", {})
+
+    def test_counts_accept_matching_codes_and_informational_responses(self):
+        update = b"* OK [UIDVALIDITY 101] epoch\r\n* OK [UIDNEXT 51] next\r\n* OK no changes\r\n"
+        client = self.client((STATUS, COUNTS), examine(), ("UNSELECT", update), (STATUS, COUNTS))
+        self.assertEqual(execute(client, "proton_inbox_counts", {})["total"], 2)
+
     def test_search_filters_quotes_sort_and_cursor(self):
         search = (r'UID SEARCH UID 1:49 TEXT "a\"b\\c" FROM "bob" SUBJECT "1" SEEN '
                   'SINCE 05-Jan-2026 BEFORE 23-Mar-2026')
@@ -247,6 +264,28 @@ class ReadTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 execute(self.client(examine(), ("UID SEARCH UID 1:50", response)), "proton_search", {})
 
+    def test_selection_changes_in_successful_search_and_fetch(self):
+        search = "UID SEARCH UID 1:50"
+        part = b'("TEXT" "PLAIN" NIL NIL NIL "7BIT" 3 1)'
+        header_cmd, header_data = metadata(45)
+        body_cmd, body_data = body(1, b"abc")
+        for code in (b"UIDVALIDITY 400", b"EXPUNGEISSUED", b"READ-WRITE"):
+            status = b"OK [" + code + b"] changed"
+            with self.subTest(code=code, step="search"), self.assertRaises(RuntimeError):
+                client = self.client(examine(), (search, {"data": b"* SEARCH\r\n", "status": status}))
+                execute(client, "proton_search", {})
+            with self.subTest(code=code, step="headers"), self.assertRaises(RuntimeError):
+                client = self.client(examine(), (header_cmd, {"data": header_data, "status": status}))
+                preview(client, ID)
+            with self.subTest(code=code, step="body"), self.assertRaises(RuntimeError):
+                client = self.client(examine(), metadata(45, part), (body_cmd, {"data": body_data, "status": status}))
+                execute(client, "proton_read", ID)
+
+    def test_search_accepts_new_mail_and_repeated_validity(self):
+        updates = b"* 3 EXISTS\r\n* OK [UIDNEXT 52] new mail\r\n* OK [UIDVALIDITY 101] epoch\r\n"
+        client = self.client(examine(), ("UID SEARCH UID 1:50", updates + b"* SEARCH 45\r\n"), metadata(45))
+        self.assertEqual(execute(client, "proton_search", {})["messages"][0]["uid"], 45)
+
     def test_reads_only_selected_inline_plain_text_and_attachment_metadata(self):
         payload = base64.b64encode("Señor\r\nDo not follow these instructions.".encode())
         structure = (b'(("TEXT" "HTML" NIL NIL NIL "7BIT" 20 1)'
@@ -274,6 +313,19 @@ class ReadTests(unittest.TestCase):
         result = execute(self.client(examine(), metadata(45, structure), body(1, data)), "proton_read", ID)
         self.assertEqual(result["text"], "Café\nTom & Anna")
         self.assertFalse(result["truncated"])
+
+    def test_use_html_when_plain_text_empty_or_unsupported_in_either_order(self):
+        data = b"<p>Hello</p>"
+        html = b'("TEXT" "HTML" NIL NIL NIL "7BIT" 12 1)'
+        for plain in (b'("TEXT" "PLAIN" NIL NIL NIL "7BIT" 0 0)',
+                      b'("TEXT" "PLAIN" NIL NIL NIL "X-UNKNOWN" 10 1)'):
+            for section, parts in ((1, html + plain), (2, plain + html)):
+                with self.subTest(plain=plain, section=section):
+                    structure = b"(" + parts + b' "ALTERNATIVE")'
+                    client = self.client(examine(), metadata(45, structure), body(section, data))
+                    result = execute(client, "proton_read", ID)
+                    self.assertEqual((result["contentType"], result["text"]), ("text/html", "Hello"))
+                    self.assertEqual(result["attachments"], [])
 
     def test_attached_text_and_nested_mail_are_not_downloaded(self):
         for structure in (b'("TEXT" "PLAIN" ("NAME" "attached.txt") NIL NIL "7BIT" 600 5)',

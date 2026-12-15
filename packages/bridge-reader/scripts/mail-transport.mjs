@@ -120,7 +120,7 @@ export function createMailRequest(load, limit = Infinity) {
       })
       return await Promise.race([exchange(), timeout])
     } catch {
-      if (submitted && !reads.has(name)) return {
+      if (submitted && !reads.has(name) && !(name === 'proton_read' && args.readOnly === true)) return {
         status:'unknown', retry:false,
         advice:'The change may have completed. Do not retry automatically. Verify in Proton Mail first.',
       }

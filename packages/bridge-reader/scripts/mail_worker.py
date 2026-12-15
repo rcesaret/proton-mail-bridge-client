@@ -114,7 +114,7 @@ def execute(name, args, config, identity, confirm, connect=connection):
     settings(config)
     if name == "proton_settings":
         validate_fields(args, ())
-        return {"settings": config, "scope": "local_connector",
+        return {"settings": config, "scope": "local_connector", "readOnlyOverride": True,
                 "confirmationRequired": ["proton_send", "proton_purge"]}
     if name == "proton_configure":
         validate_fields(args, (), DEFAULTS)
@@ -130,6 +130,15 @@ def execute(name, args, config, identity, confirm, connect=connection):
             return (mail_compose.deliver if send else mail_compose.save_draft)(client, message)
     if name not in READ + EDIT:
         raise ValueError("Unknown operation")
+    mark_after_read = False
+    if name == "proton_read":
+        # Check in the same serialized operation as the fetch, so another
+        # client changing preferences cannot turn a read-only call into STORE.
+        args = args.copy()
+        peek = args.pop("readOnly", False)
+        if type(peek) is not bool:
+            raise ValueError("Invalid read mode")
+        mark_after_read = config["markReadOnOpen"] and not peek
     if name == "proton_search":
         args = {"folder": config["defaultFolder"], "limit": config["pageSize"], **args}
     if name == "proton_purge":
@@ -140,6 +149,8 @@ def execute(name, args, config, identity, confirm, connect=connection):
         with connect(identity) as client:
             target = mail_read.preview(client, args)
         details = [f"Trash    UIDVALIDITY {epoch}    UID {uid}"]
+        if target.get("headersTruncated"):
+            details.append("WARNING: Headers are incomplete. Deny if you cannot verify this message.")
         details.extend(k + "    " + safe_preview(target.get(k, "")) for k in ("from", "date", "subject", "messageId"))
         if not confirm("PURGE", "\n".join(details)):
             return REFUSED
@@ -149,7 +160,7 @@ def execute(name, args, config, identity, confirm, connect=connection):
         if name in EDIT:
             return mail_actions.execute(client, name, args)
         result = mail_read.execute(client, name, args)
-        if name == "proton_read" and config["markReadOnOpen"] and result.get("unread"):
+        if mark_after_read and result.get("unread"):
             try:
                 result["markRead"] = mail_actions.execute(client, "proton_organize", {**args, "action": "mark_read"})
             except Exception:
@@ -205,7 +216,8 @@ def main():
         print("RESULT", serialize(result), flush=True)
     except Exception:
         if name in EDIT + ("proton_draft", "proton_send", "proton_configure") or (
-                name == "proton_read" and config.get("markReadOnOpen")):
+                name == "proton_read" and config.get("markReadOnOpen") and
+                type(obj.get("args")) is dict and obj["args"].get("readOnly") is not True):
             print("RESULT", serialize(UNKNOWN), flush=True)
         else:
             raise

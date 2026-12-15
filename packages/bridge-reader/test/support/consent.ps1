@@ -1,5 +1,5 @@
 # Synthetic tests for Windows PowerShell 5.1. Never instantiate controls or
-# call the dialog. Only the pure formatting and final decision rules run.
+# call the dialog. Use an inert object for preview control settings.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $path = Join-Path $PSScriptRoot '..\..\scripts\Mail-Consent.ps1'
@@ -35,6 +35,20 @@ $plain = $first + [char]10 + $second
 $visible = Get-MailConsentPreview 'SEND' $plain
 Assert-Consent ($visible.Lines -eq 2 -and $visible.Bytes -eq [Text.Encoding]::UTF8.GetByteCount($plain))
 Assert-Consent ([string]::Equals($visible.Text, $first + [Environment]::NewLine + $second, [StringComparison]::Ordinal))
+$box = [pscustomobject]@{
+    Multiline = $false
+    WordWrap = $false
+    ScrollBars = 'None'
+    ReadOnly = $false
+    ShortcutsEnabled = $true
+    MaxLength = 0
+    Text = ''
+}
+$long = Get-MailConsentPreview 'SEND' ($plain + [char]10 + '| ' + ('x' * 16000))
+Set-MailPreviewText $box $long.Text
+Assert-Consent ($box.Multiline -and $box.WordWrap -and $box.ScrollBars -ceq 'Vertical')
+Assert-Consent ($box.ReadOnly -and -not $box.ShortcutsEnabled -and $box.MaxLength -eq $long.Text.Length)
+Assert-Consent (Test-MailConsentDecision $true $true 1 $long.Text $box.Text)
 $unsafe = 'fixture' + [char]0 + [char]9 + [char]13 + [char]0x202E + [char]0x2069 + [char]0x2028 +
     [char]0xFEFF + [char]0x200B + [char]::ConvertFromUtf32(0xE0061) + 'tail'
 $purge = Get-MailConsentPreview 'PURGE' $unsafe

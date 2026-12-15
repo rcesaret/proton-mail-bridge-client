@@ -138,6 +138,25 @@ class RoutingTests(IsolatedWorker):
                     self.change.assert_not_called()
                     self.assertNotIn("markRead", result)
 
+    def test_pinned_read_never_changes_flags_or_preferences(self):
+        feature = self.execute("proton_settings", {})
+        self.assertIs(feature["readOnlyOverride"], True)
+        self.config["markReadOnOpen"] = True
+        self.read.return_value = {"unread": True}
+        args = {**TARGET, "readOnly": True}
+        self.assertEqual(self.execute("proton_read", args), {"unread": True})
+        self.read.assert_called_once_with(self.sessions[-1], "proton_read", TARGET)
+        self.change.assert_not_called()
+        self.assertIs(self.config["markReadOnOpen"], True)
+        self.assertIs(args["readOnly"], True)
+        for invalid in ("true", 1, 0, None):
+            with self.assertRaises(ValueError):
+                self.execute("proton_read", {**TARGET, "readOnly": invalid})
+        self.assertEqual(len(self.sessions), 1)
+        self.config["markReadOnOpen"] = False
+        self.execute("proton_read", {**TARGET, "readOnly": False})
+        self.change.assert_not_called()
+
     def test_failed_mark_read_preserves_message_and_reports_uncertainty(self):
         self.config["markReadOnOpen"] = True
         self.read.return_value = {"unread": True, "text": "message text"}
@@ -179,6 +198,14 @@ class RoutingTests(IsolatedWorker):
         sent = submit.call_args.args[0]
         self.assertEqual(worker.mail_compose.preview(sent), self.confirm.call_args.args[1])
         self.assertEqual(submit.call_args.kwargs["to_addrs"], MESSAGE["to"] + MESSAGE["bcc"])
+
+    def test_purge_warns_when_identity_headers_are_clipped(self):
+        with patch.object(worker.mail_read, "preview", return_value={"headersTruncated": True, "subject": "truncated"}):
+            self.confirm.return_value = False
+            self.assertEqual(self.execute("proton_purge", TARGET), worker.REFUSED)
+            preview = self.confirm.call_args.args[1]
+            self.assertLess(preview.index("Headers are incomplete"), preview.index("truncated"))
+            self.change.assert_not_called()
 
     def test_purge_stops_if_target_cannot_be_verified(self):
         with patch.object(worker.mail_read, "preview", side_effect=RuntimeError("stale UID")):

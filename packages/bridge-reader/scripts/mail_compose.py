@@ -83,10 +83,24 @@ def _visible(text: str) -> str:
     )
 
 
+def _recipient_groups(message: EmailMessage) -> dict[str, list[str]]:
+    """Use the same ordered envelope addresses for review and submission."""
+    return {
+        field: [address.addr_spec for address in message[field].addresses] if field in message else []
+        for field in _RECIPIENT_FIELDS
+    }
+
+
 def preview(message: EmailMessage) -> str:
     """Show all recipients, including Bcc, and visibly delimit untrusted text."""
-    fields = ("From", *_RECIPIENT_FIELDS, "Subject", "Date", "Message-ID", "Content-Type")
-    lines = [f"{name}: {_visible(str(message.get(name, '(none)')))}" for name in fields]
+    groups = _recipient_groups(message)
+    total = sum(map(len, groups.values()))
+    counts = ", ".join(f"{field} {len(addresses)}" for field, addresses in groups.items())
+    lines = [f"From: {_visible(str(message['From']))}", f"Recipients: {total} ({counts})"]
+    for field, addresses in groups.items():
+        lines.extend(f"{field}: {_visible(address)}" for address in addresses or ["(none)"])
+    for field in ("Subject", "Date", "Message-ID", "Content-Type"):
+        lines.append(f"{field}: {_visible(str(message[field]))}")
     lines.append("")
     body = message.get_content().replace("\r\n", "\n")
     lines.extend("| " + _visible(line) for line in body.removesuffix("\n").split("\n"))
@@ -119,11 +133,7 @@ def save_draft(client, message: EmailMessage) -> dict:
 def deliver(smtp, message: EmailMessage) -> dict:
     """Submit once after independent approval. Acceptance is local to Bridge."""
     sender = message["From"].addresses[0].addr_spec
-    recipients = [
-        address.addr_spec
-        for field in _RECIPIENT_FIELDS if field in message
-        for address in message[field].addresses
-    ]
+    recipients = [address for group in _recipient_groups(message).values() for address in group]
     # send_message removes the Bcc header on a copy. All reviewed recipients
     # stay in the explicit envelope, including those absent from the wire headers.
     try:

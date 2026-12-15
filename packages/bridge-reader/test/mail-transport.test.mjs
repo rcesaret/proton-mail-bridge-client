@@ -155,6 +155,7 @@ test('a lost reply never retries and distinguishes reads from possibly applied c
   const writes = ['proton_read', 'proton_configure', 'proton_organize', 'proton_mailbox',
     'proton_purge', 'proton_draft', 'proton_send']
   for (const name of reads) await assert.rejects(call(name, {}), unavailable)
+    await assert.rejects(call('proton_read', {readOnly:true}), unavailable)
   for (const name of writes) {
     const response = await call(name, {})
     assert.equal(response.status, 'unknown')
@@ -162,7 +163,7 @@ test('a lost reply never retries and distinguishes reads from possibly applied c
     assert.match(response.advice, /Do not retry automatically/)
     assert.doesNotMatch(JSON.stringify(response), /PRIVATE_CANARY/)
   }
-  assert.equal(server.seen.length, reads.length + writes.length)
+    assert.equal(server.seen.length, reads.length + writes.length + 1)
 })
 
 test('a stalled reply after a complete line cannot bypass the overall deadline', async t => {
