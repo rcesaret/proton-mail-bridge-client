@@ -194,10 +194,12 @@ class ReadTests(unittest.TestCase):
                   'SINCE 05-Jan-2026 BEFORE 23-Mar-2026')
         client = self.client(examine(), (search, b"* SEARCH 45 48 39\r\n"),
                              metadata(48, flags=b"\\Seen"), metadata(45, flags=b"\\seen"))
-        args = {"query": 'a"b\\c', "from": "bob", "subject": "1", "since": "2026-01-05",
+        args = {"folder": "INBOX", "uidValidity": 101,
+                "query": 'a"b\\c', "from": "bob", "subject": "1", "since": "2026-01-05",
                 "before": "2026-03-23", "unread": False, "limit": 2, "beforeUid": 50}
         result = execute(client, "proton_search", args)
         self.assertEqual(result["nextBeforeUid"], 45)
+        self.assertEqual(result["nextPage"], {"folder": "INBOX", "uidValidity": 101, "beforeUid": 45})
         self.assertEqual([m["uid"] for m in result["messages"]], [48, 45])
         item = result["messages"][1]
         self.assertEqual({k: item[k] for k in ID}, ID)
@@ -205,8 +207,28 @@ class ReadTests(unittest.TestCase):
         self.assertFalse(item["unread"])
         self.assertNotIn("text", item)
         json.dumps(result, ensure_ascii=False).encode("utf-8")
-        client = self.client(examine(), ("UID SEARCH UID 1:44", b"* SEARCH 39\r\n"), metadata(39))
-        self.assertIsNone(execute(client, "proton_search", {"beforeUid": 45})["nextBeforeUid"])
+        client = self.client(examine(), (search.replace("1:49", "1:44"), b"* SEARCH 39\r\n"), metadata(39))
+        last = execute(client, "proton_search", {**args, **result["nextPage"]})
+        self.assertEqual([m["uid"] for m in last["messages"]], [39])
+        self.assertIsNone(last["nextBeforeUid"])
+        self.assertIsNone(last["nextPage"])
+
+    def test_search_continuation_requires_complete_valid_identity_before_selection(self):
+        page = {"folder": "INBOX", "uidValidity": 101, "beforeUid": 45}
+        for invalid in ({"beforeUid": 45}, {"folder": "INBOX", "beforeUid": 45},
+                        {"uidValidity": 101, "beforeUid": 45}, {"uidValidity": 101},
+                        {"folder": "INBOX", "uidValidity": 101}, {**page, "folder": ""},
+                        {**page, "uidValidity": True}, {**page, "uidValidity": 0},
+                        {**page, "uidValidity": 2**32}, {**page, "beforeUid": "45"}):
+            with self.subTest(args=invalid), self.assertRaises(ValueError):
+                execute(self.client(), "proton_search", invalid)
+
+    def test_search_continuation_stops_on_new_generation_before_search(self):
+        initial = self.client(examine(), ("UID SEARCH UID 1:50", b"* SEARCH 12 45\r\n"), metadata(45))
+        page = execute(initial, "proton_search", {"limit": 1})["nextPage"]
+        self.assertEqual(page, {"folder": "INBOX", "uidValidity": 101, "beforeUid": 45})
+        with self.assertRaises(RuntimeError):
+            execute(self.client(examine(generation=305)), "proton_search", page)
 
     def test_preview_checks_identity_and_never_requests_body_or_structure(self):
         trash = {**ID, "folder": "Trash"}
@@ -249,15 +271,23 @@ class ReadTests(unittest.TestCase):
         self.assertEqual([m["uid"] for m in result["messages"]], [45])
 
     def test_bounded_empty_pages(self):
-        for args in ({}, {"beforeUid": 1}):
+        for args in ({}, {"folder": "INBOX", "uidValidity": 101, "beforeUid": 1}):
             result = execute(self.client(examine(next_uid=1, count=0)), "proton_search", args)
             self.assertEqual(result["messages"], [])
             self.assertIsNone(result["nextBeforeUid"])
+            self.assertIsNone(result["nextPage"])
         steps = [(f"UID SEARCH UID {i-32767}:{i}", b"* SEARCH\r\n")
                  for i in range(150000, 150000 - 4 * 32768, -32768)]
         result = execute(self.client(examine(150001), *steps), "proton_search", {})
         self.assertEqual(result["messages"], [])
         self.assertEqual(result["nextBeforeUid"], 150001 - 4 * 32768)
+        self.assertEqual(result["nextPage"], {"folder": "INBOX", "uidValidity": 101,
+                                              "beforeUid": result["nextBeforeUid"]})
+        high = result["nextBeforeUid"] - 1
+        client = self.client(examine(150001), (f"UID SEARCH UID 1:{high}", b"* SEARCH 12\r\n"), metadata(12))
+        last = execute(client, "proton_search", result["nextPage"])
+        self.assertEqual([m["uid"] for m in last["messages"]], [12])
+        self.assertIsNone(last["nextPage"])
 
     def test_search_rejects_invalid_uid_or_missing_reply(self):
         for response in (b"NO", b"", b"* SEARCH 45 45\r\n", b"* SEARCH 0\r\n", b"* SEARCH 51\r\n"):

@@ -90,9 +90,24 @@ def select_mailbox(client, folder, readonly=True):
     return response_number(client, "UIDVALIDITY")
 
 
-def require_uid(client, uid):
+class MailboxChanged(RuntimeError):
+    """A new UIDVALIDITY invalidated all previously selected UIDs."""
+
+
+def check_generation(client, generation):
+    """Consume unsolicited UIDVALIDITY codes, including tagged updates."""
+    if "UIDVALIDITY" in client.untagged_responses:
+        _, values = client.response("UIDVALIDITY")
+        expected = str(generation).encode("ascii")
+        if not values or any(value != expected for value in values):
+            raise MailboxChanged("Mailbox generation changed")
+
+
+def require_uid(client, uid, *, generation=None):
     """A successful UID command with no matching message is still tagged OK."""
     target = str(validate_uid(uid))
     status, rows = client.uid("SEARCH", None, "UID", target)
+    if generation is not None:
+        check_generation(client, generation)
     if status != "OK" or rows != [target.encode("ascii")]:
         raise RuntimeError("Message unavailable")

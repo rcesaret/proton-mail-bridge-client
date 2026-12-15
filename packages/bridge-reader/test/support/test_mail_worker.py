@@ -113,6 +113,21 @@ class RoutingTests(IsolatedWorker):
         self.change.assert_not_called()
         self.confirm.assert_not_called()
 
+    def test_search_continuation_does_not_follow_another_clients_default_folder(self):
+        page = {"folder": "INBOX", "uidValidity": 101, "beforeUid": 45}
+        self.config = self.execute("proton_configure", {"defaultFolder": "Archive"})["settings"]
+        for invalid in ({"beforeUid": 45}, {"uidValidity": 101, "beforeUid": 45},
+                        {"folder": "INBOX", "beforeUid": 45}, {"uidValidity": 101},
+                        {**page, "uidValidity": False}, {**page, "folder": " "},
+                        {**page, "beforeUid": 0}):
+            with self.subTest(args=invalid), self.assertRaises(ValueError):
+                self.execute("proton_search", invalid)
+        self.assertEqual(self.events, [])
+        self.read.assert_not_called()
+        self.execute("proton_search", page)
+        self.read.assert_called_once_with(self.sessions[-1], "proton_search", {**page, "limit": 10})
+        self.assertEqual(self.config["defaultFolder"], "Archive")
+
     def test_edit_routing(self):
         for name, args in (
             ("proton_organize", {**TARGET, "action": "star"}),

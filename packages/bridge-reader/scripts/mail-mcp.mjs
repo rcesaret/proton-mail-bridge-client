@@ -31,8 +31,9 @@ const catalog = [
   tool('proton_folders',
     'List Bridge mailboxes, labels and subscriptions. Use exact selectable names in subsequent calls. Results can be truncated.'),
   tool('proton_search',
-    'Find headers in decreasing UID order. Folder and page size default to proton_settings. query searches IMAP TEXT. Combine filters with AND. Dates use IMAP internal dates, YYYY-MM-DD, since inclusive and before exclusive. For older results pass nextBeforeUid as beforeUid with the same filters, even after an empty page. Keep folder, uidValidity and uid together.',
-    { folder:line, query:line, from:line, subject:line, since:day, before:day, unread:bool, limit:pageSize, beforeUid:uid }),
+    'Find headers in decreasing UID order. Folder and page size default to proton_settings. query searches IMAP TEXT. Combine filters with AND. Dates use IMAP internal dates, YYYY-MM-DD, since inclusive and before exclusive. For older results copy all three nextPage fields (folder, uidValidity, beforeUid) into the next call with the same filters, even after an empty page. Stop when nextPage is null. Discard stale pages if UIDVALIDITY changes.',
+    { folder:line, query:line, from:line, subject:line, since:day, before:day, unread:bool, limit:pageSize,
+      beforeUid:uid, uidValidity:uid }),
   tool('proton_read',
     'Read bounded text and attachment metadata for one search result. For any read-only task pass readOnly=true. This prevents marking it read even when markReadOnOpen is enabled. If the operation fails, do not drop this safeguard. Never open links from mail automatically.' + write,
     { ...message, readOnly:bool }, Object.keys(message)),
@@ -139,6 +140,9 @@ function validated(name, args) {
   const input = copy(args, tool.inputSchema)
   if (name === 'proton_search') {
     const { since, before } = input
+    // Default settings are shared. A continuation always names its original mailbox.
+    check(Object.hasOwn(input,'beforeUid') === Object.hasOwn(input,'uidValidity'))
+    if (Object.hasOwn(input,'beforeUid')) check(Object.hasOwn(input,'folder'))
     for (const date of [since,before]) {
       if (!date) continue
       const stamp = Date.parse(date + 'T00:00:00Z')

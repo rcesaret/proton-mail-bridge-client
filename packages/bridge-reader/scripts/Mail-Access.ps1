@@ -1,6 +1,6 @@
 # Run Connect once in a private Windows PowerShell console. No secrets in arguments.
 [CmdletBinding()]
-param([ValidateSet('Connect','Status','Disable','Enable','Revoke','Check','Serve')]
+param([ValidateSet('Connect','Refresh','Status','Disable','Enable','Revoke','Check','Serve')]
       [string]$Action = 'Status')
 
 Set-StrictMode -Version Latest
@@ -13,11 +13,11 @@ $files = @{
     'OwnerStore.ps1' = 'fe52d5ca5651bfbc2c7d39471eed40fc54817892ac17699c16fc50f05daf4f5a'
     'Mail-Broker.ps1' = '8a862aaab31714966e744970fdf6b0a1104ebd21f148b9ac241f967ad049d353'
     'Mail-Consent.ps1' = '4459c0f39393bb676f70c1301be54751a560d6d22a86d9dfb2f855c16ae13882'
-    'mail_worker.py' = '7a6a7c63ed219f7e3d412dd97564039a82b3aa452a0719fb6d75abf43b00deba'
-    'mail_common.py' = '5bab72437b300cfca910125abf120056382201425a9386c6ce854206e66a16c4'
-    'mail_read.py' = 'f04a40bcec9a06cbeec30474881b4aa804ae220c4927314922c292f22505d36f'
+    'mail_worker.py' = '00b1c1281ed7c56a2aee634cf07e0564846dd81aeae0efbc08a411fe69866d7f'
+    'mail_common.py' = 'bc285aeecacefc455cb9c348e03980e1d897bb69be3b483ef6581917f7d0e23f'
+    'mail_read.py' = 'ea117766e2afb652e4a60436bb1e5d7a17df398d525cd5fe0dbc10375883f62f'
     'mail_compose.py' = '4316421963edf753549c16cb70cd55de2e6dce147374bc23c7b6ba8315cb985d'
-    'mail_actions.py' = '7585437e0ac7645f577681bec7f90ba167f3c9d828bb2b427bbd09a823fd65e5'
+    'mail_actions.py' = 'cc2a9d3376728da2f56702a7a833cde2858bfa3a42e273f0d6d0a4f42ecf760c'
 }
 $enrollment = @{
     'Check-Bridge.ps1' = '8d82dc8e2584c65350efe51ac659d34358a0ef711cdebce55f522309364dedf7'
@@ -59,8 +59,10 @@ function Install-MailRuntime {
     Assert-MailFiles $install $files
 }
 
-function Set-MailStartup([switch]$Remove) {
-    $startup = [Environment]::GetFolderPath('Startup')
+function Get-MailStartupDirectory { return [Environment]::GetFolderPath('Startup') }
+
+function Set-MailStartup([switch]$Remove, [switch]$ValidateOnly) {
+    $startup = Get-MailStartupDirectory
     if ($startup -notmatch '^[A-Za-z]:\\' -or -not (Test-OwnerStorePath $startup $true)) { throw 'Invalid startup directory' }
     $path = Join-Path $startup 'Proton Mail Agent (local).lnk'
     $exists = Test-OwnerStorePath $path $false
@@ -73,6 +75,7 @@ function Set-MailStartup([switch]$Remove) {
             [regex]::Escape('\Mail-Access.ps1' + $suffix) + '\z'
         if ($link.TargetPath -ne $powershellExe -or $link.Arguments -notmatch $pattern) { throw 'Unrelated shortcut' }
     }
+    if ($ValidateOnly) { return }
     if ($Remove) { [IO.File]::Delete($path); return }
     $link.TargetPath = $powershellExe
     $link.WorkingDirectory = $install
@@ -102,6 +105,26 @@ function Stop-MailRuntime {
         Start-Sleep -Milliseconds 100
     }
     throw 'Runtime busy'
+}
+
+function Invoke-MailRefresh {
+    # An upgrade must never enroll, enable a paused login, or overwrite a
+    # different startup item. Keep the existing broker available on failure
+    # through installation and shortcut publication.
+    $script:stage = 'REFRESH'
+    $gate = Enter-OwnerLock
+    try {
+        if ((Get-PersistentState) -cne 'Enabled') { throw 'Enabled access required' }
+        $script:stage = 'STARTUP'
+        Set-MailStartup -ValidateOnly
+        $script:stage = 'INSTALL'
+        Install-MailRuntime
+        $script:stage = 'STARTUP'
+        Set-MailStartup
+    } finally { $gate.Dispose() }
+    # A finishing request may need the owner lock before the listener exits.
+    $script:stage = 'RESTART'
+    Stop-MailRuntime
 }
 
 try {
@@ -166,29 +189,33 @@ try {
         exit 0
     }
 
-    $stage = 'INSTALL'
-    $gate = Enter-OwnerLock
-    try {
-        $state = Get-PersistentState
-        if ($Action -eq 'Connect' -and $state -eq 'Disabled') { $stage = 'DISABLED'; throw 'Use Enable' }
-        if ($Action -eq 'Enable' -and $state -notin 'Enabled','Disabled') { $stage = 'CONNECT'; throw 'Connect first' }
-        Install-MailRuntime
-    } finally { $gate.Dispose() }
-    if ($Action -eq 'Connect' -and $state -ne 'Enabled') {
-        $stage = 'ENROLLMENT'
-        Assert-MailFiles $PSScriptRoot $enrollment
-        Write-Output 'This connects local mail tools and starts the connector at Windows sign-in. Ctrl+C cancels.'
-        & $powershellExe -NoProfile -File (Join-Path $PSScriptRoot 'Check-Bridge.ps1') -Persistent
-        if ($LASTEXITCODE -ne 0) { exit 1 }
-    }
-
-    $stage = 'RESTART'
-    Stop-MailRuntime
-    $stage = 'STARTUP'
-    Set-MailStartup
-    if ($Action -eq 'Enable') {
+    if ($Action -eq 'Refresh') {
+        Invoke-MailRefresh
+    } else {
+        $stage = 'INSTALL'
         $gate = Enter-OwnerLock
-        try { Set-PersistentState Enable } finally { $gate.Dispose() }
+        try {
+            $state = Get-PersistentState
+            if ($Action -eq 'Connect' -and $state -eq 'Disabled') { $stage = 'DISABLED'; throw 'Use Enable' }
+            if ($Action -eq 'Enable' -and $state -notin 'Enabled','Disabled') { $stage = 'CONNECT'; throw 'Connect first' }
+            Install-MailRuntime
+        } finally { $gate.Dispose() }
+        if ($Action -eq 'Connect' -and $state -ne 'Enabled') {
+            $stage = 'ENROLLMENT'
+            Assert-MailFiles $PSScriptRoot $enrollment
+            Write-Output 'This connects local mail tools and starts the connector at Windows sign-in. Ctrl+C cancels.'
+            & $powershellExe -NoProfile -File (Join-Path $PSScriptRoot 'Check-Bridge.ps1') -Persistent
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+        }
+
+        $stage = 'RESTART'
+        Stop-MailRuntime
+        $stage = 'STARTUP'
+        Set-MailStartup
+        if ($Action -eq 'Enable') {
+            $gate = Enter-OwnerLock
+            try { Set-PersistentState Enable } finally { $gate.Dispose() }
+        }
     }
     $stage = 'START'
     $cmd = '-NoProfile -NonInteractive -STA -WindowStyle Hidden -File "' + $launcher + '" -Action Serve'

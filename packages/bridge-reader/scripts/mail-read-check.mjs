@@ -28,7 +28,9 @@ export async function verifyRead(session) {
       read.from === m.from && read.subject === m.subject &&
       typeof read.text === 'string' && Array.isArray(read.attachments))
     stage = 'unread_recheck'
-    const after = await session.call('proton_search', {folder:'INBOX', unread:true, limit:1, beforeUid:id.uid+1})
+    const after = await session.call('proton_search', {
+      folder:id.folder, uidValidity:id.uidValidity, unread:true, limit:1, beforeUid:id.uid+1,
+    })
     const [same] = after.messages
     requireMatch(after.uidValidity === id.uidValidity && same?.uid === id.uid && same.unread === true &&
       same.folder === id.folder && same.uidValidity === id.uidValidity)

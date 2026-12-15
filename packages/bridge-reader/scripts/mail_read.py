@@ -15,7 +15,7 @@ import imaplib
 import quopri
 import re
 
-from mail_common import (MAX_UID, decode_mailbox, quote, response_number, select_mailbox,
+from mail_common import (MAX_UID, check_generation, decode_mailbox, quote, response_number, select_mailbox,
                          single_line, validate_fields, validate_uid)
 
 
@@ -156,10 +156,10 @@ def _check_updates(client, generation, *, uid_next=None):
     _check(not {"EXPUNGEISSUED", "READ-WRITE"} & responses.keys())
     if uid_next is not None:
         _check(not {"EXPUNGE", "EXISTS", "FETCH", "STATUS"} & responses.keys())
-    for key, expected in (("UIDVALIDITY", generation), ("UIDNEXT", uid_next)):
-        if expected is not None and key in responses:
-            _, values = client.response(key)
-            _check(values and all(value == str(expected).encode("ascii") for value in values))
+    check_generation(client, generation)
+    if uid_next is not None and "UIDNEXT" in responses:
+        _, values = client.response("UIDNEXT")
+        _check(values and all(value == str(uid_next).encode("ascii") for value in values))
 
 
 def _status(client):
@@ -241,16 +241,30 @@ def _matching_uids(client, generation, low, high, criteria, literals):
     return sorted(matches, reverse=True)
 
 
+def validate_search_page(args):
+    """A continuation must carry its own mailbox and UID namespace."""
+    if "beforeUid" not in args and "uidValidity" not in args:
+        return
+    if not {"folder", "uidValidity", "beforeUid"} <= args.keys():
+        raise ValueError("Incomplete search continuation")
+    single_line(args["folder"])
+    validate_uid(args["uidValidity"])
+    validate_uid(args["beforeUid"])
+
+
 def _search(client, args):
     validate_fields(args, (), ("folder", "query", "from", "subject", "since", "before",
-                               "unread", "limit", "beforeUid"))
+                               "unread", "limit", "beforeUid", "uidValidity"))
+    validate_search_page(args)
     folder = args.get("folder", "INBOX")
     limit = args.get("limit", 10)
     if type(limit) is not int or not 1 <= limit <= _PAGE_MAX:
         raise ValueError("Invalid page size")
-    before = validate_uid(args.get("beforeUid", MAX_UID))
+    before = args.get("beforeUid", MAX_UID)
     criteria, literals = _filters(args)
     generation = select_mailbox(client, folder)
+    if "uidValidity" in args and args["uidValidity"] != generation:
+        raise RuntimeError("Mailbox generation changed")
     _check_updates(client, generation)
     high = min(before, response_number(client, "UIDNEXT")) - 1
     matches = []
@@ -267,9 +281,10 @@ def _search(client, args):
     else:
         # Include an empty continuation page when filters are very selective.
         cursor = high + 1 if high else None
+    page = None if cursor is None else {"folder": folder, "uidValidity": generation, "beforeUid": cursor}
     return {"folder": folder, "uidValidity": generation, "untrusted": True,
             "messages": [_metadata(client, folder, generation, uid) for uid in matches[:limit]],
-            "nextBeforeUid": cursor}
+            "nextBeforeUid": cursor, "nextPage": page}
 
 
 def _fetch(client, generation, uid, request):

@@ -90,7 +90,7 @@ test('every supported operation dispatches exactly once with a validated copy', 
     ['proton_inbox_counts',{}], ['proton_settings',{}], ['proton_folders',{}],
     ['proton_search',{}],
     ['proton_search',{folder:'Folders/México',query:'🌱'.repeat(256),from:'x',subject:'y',
-      since:'2024-02-29',before:'2024-03-01',unread:false,limit:25,beforeUid:0xffffffff}],
+      since:'2024-02-29',before:'2024-03-01',unread:false,limit:25,beforeUid:0xffffffff,uidValidity:47}],
     ['proton_read',message],
     ['proton_read',{...message,readOnly:true}],
     ['proton_purge',{...message,folder:'Trash'}],
@@ -159,6 +159,35 @@ test('invalid dates, identities, settings, unknown fields and non-data propertie
     cases.push(['proton_configure',args])
   await reject(cases)
   assert.equal(accessed,false)
+})
+
+test('two clients continue a sparse page without inheriting a new default mailbox', async () => {
+  const nextPage = {folder:'INBOX',uidValidity:7,beforeUid:19000}
+  let current = 'INBOX'
+  let searches = 0
+  const invoke = async (name, input) => {
+    if (name === 'proton_configure') {
+      current = input.defaultFolder
+      return {settings:{defaultFolder:current}}
+    }
+    assert.equal(name, 'proton_search')
+    searches++
+    if (searches === 1) return {folder:current, messages:[], nextPage}
+    assert.equal(current, 'Archive')
+    assert.deepEqual(input, {...nextPage, unread:true})
+    return {folder:input.folder, messages:[], nextPage:null}
+  }
+  const a = createMailSession(invoke), b = createMailSession(invoke)
+  const first = await a.call('proton_search', {unread:true})
+  await b.call('proton_configure', {defaultFolder:'Archive'})
+  for (const args of [{beforeUid:1},{uidValidity:7,beforeUid:2},{folder:'INBOX',beforeUid:2},
+    {folder:'INBOX',uidValidity:7},{...nextPage,uidValidity:0},{...nextPage,uidValidity:true}])
+    await assert.rejects(a.call('proton_search',args))
+  assert.equal(searches,1)
+  const next = await a.call('proton_search', {...first.nextPage, unread:true})
+  assert.equal(next.folder, 'INBOX')
+  assert.equal(next.nextPage,null)
+  assert.equal(searches,2)
 })
 
 test('write actions cannot redirect to another namespace, add unsupported targets or escalate to purge', async () => {

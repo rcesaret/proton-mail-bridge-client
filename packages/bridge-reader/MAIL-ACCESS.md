@@ -26,12 +26,13 @@ Run these individually in the same package directory as needed.
 | Action | Command | Effect |
 |---|---|---|
 | Status | `powershell.exe -NoProfile -File .\scripts\Mail-Access.ps1 -Action Status` | Shows registration and local process state. No IMAP call. |
+| Refresh | `powershell.exe -NoProfile -File .\scripts\Mail-Access.ps1 -Action Refresh` | Update an enabled connector in place. No credential prompt or re-enrollment. Both clients briefly lose access while it restarts. |
 | Disable | `powershell.exe -NoProfile -File .\scripts\Mail-Access.ps1 -Action Disable` | Pause both clients, keep the encrypted login, stop the process and remove automatic startup. |
 | Enable | `powershell.exe -NoProfile -File .\scripts\Mail-Access.ps1 -Action Enable` | Resume and restore sign-in startup without an unlock phrase. |
 | Revoke | `powershell.exe -NoProfile -File .\scripts\Mail-Access.ps1 -Action Revoke` | Stop both clients, remove startup and delete the persistent login. Future access requires Connect. |
 | Check | `powershell.exe -NoProfile -File .\scripts\Mail-Access.ps1 -Action Check` | Inspect worker hashes and Python signature without reading mail. |
 
-A running request finishes before a control action obtains the lock. Dismiss any review dialog first. A busy lock can return STOP CONTROL. Verify Status after errors. Revoke is local. It leaves the optional original phrase-protected login, the encrypted connector preferences, application files, host histories and the Bridge password unchanged. Close any old limited-session console separately. Revoke cannot invalidate another copy of the Bridge password. After a checkout update, review the changes and use Connect again to install the new version. The sign-in task runs a private versioned snapshot. A changed Bridge certificate, sign-out or reset can require fresh enrollment. Do not bypass certificate checks.
+A running request finishes before a control action obtains the lock. Dismiss any review dialog first. A busy lock can return STOP CONTROL. Verify Status after errors. Revoke is local. It leaves the optional original phrase-protected login, the encrypted connector preferences, application files, host histories and the Bridge password unchanged. Close any old limited-session console separately. Revoke cannot invalidate another copy of the Bridge password. After a checkout update, review the changes, let any active requests finish and run Refresh from the new checkout. Refresh exits before installation if the login is absent, disabled or revoked. It checks the startup shortcut and installs the new snapshot before stopping the running connector. If startup fails after the old connector stops, check Status and the stop code. The sign-in task runs a private versioned snapshot. A changed Bridge certificate, sign-out or reset can require fresh enrollment. Do not bypass certificate checks.
 
 ## Tools and effects
 
@@ -39,7 +40,7 @@ A running request finishes before a control action obtains the lock. Dismiss any
 |---|---|
 | `proton_inbox_counts` | Checks stable total and unread counts on INBOX. The upstream sync state remains unknown. |
 | `proton_folders` | Lists mailbox names, flags and available subscription state, up to 500. |
-| `proton_search` | Searches one mailbox with text, sender, subject, date or unread filters. Newest UID first, at most 25 results. Follow nextBeforeUid even for empty partial pages. Dates use IMAP internal dates with inclusive since and exclusive before. |
+| `proton_search` | Searches one mailbox with text, sender, subject, date or unread filters. Newest UID first, at most 25 results. Copy all three nextPage fields into the next call with the same filters, even for empty partial pages. Dates use IMAP internal dates with inclusive since and exclusive before. |
 | `proton_read` | Returns bounded headers, up to 8,000 characters of inline text and up to 50 attachment descriptions. No attachment downloads or remote image loads. Use `readOnly: true` to preserve unread status even if another client turns on markReadOnOpen. |
 | `proton_draft` | Appends a new plain-text draft in Drafts. Each successful call creates a new message. |
 | `proton_send` | Shows the full outgoing text and all recipients locally before a single SMTP submission. An accepted submission does not prove recipient delivery. |
@@ -48,6 +49,8 @@ A running request finishes before a control action obtains the lock. Dismiss any
 | `proton_purge` | Requests permanent deletion of one selected Trash UID after separate local review. The connector only verifies absence in Trash. Other labels can affect retention. |
 | `proton_settings` | Reports local connector preferences and confirmation requirements. |
 | `proton_configure` | Change defaultFolder, pageSize (1 to 25), or markReadOnOpen. These preferences apply to both clients. |
+
+A first search may omit the folder. Every continuation requires the original `folder`, `uidValidity` and `beforeUid`. The response bundles them as `nextPage`. Keep the same filters. For example, if an unread search returns `{"folder":"INBOX","uidValidity":7,"beforeUid":45}` in `nextPage`, pass `{"folder":"INBOX","uidValidity":7,"beforeUid":45,"unread":true}` to the next search. Stop when `nextPage` is null. Earlier clients passing only `nextBeforeUid` must switch to the three fields. A change to shared defaults cannot redirect this continuation. A UIDVALIDITY change invalidates previous identifiers. Discard the stale results and search again before acting. An interrupted change can have an unknown outcome, so check the current state before proposing another action.
 
 Use the exact folder, uidValidity and uid from the same search result. Moving can change the UID. Search the destination again before another action. To add a [Proton label](https://proton.me/support/labels-in-bridge), use label and a target such as `Labels/Review`. To remove that label, use unlabel on the message's UID **in that label**. To move into a custom folder use `Folders/Name`. The application requires MOVE for physical moves and UIDPLUS for targeted expunge. No broad expunge is issued. Supported operations depend on the installed Bridge.
 
@@ -70,7 +73,7 @@ Run the offline suite with Node 24, Python 3.12+ and OpenSSL. From this package 
 
 These two checks verify discovery without model turns or tool calls. Replace `--mail-discover` with `--mail-counts` to issue exactly one live, read-only INBOX count through native Codex. No discovery check certifies live writes. Validate write behavior only on explicitly designated test mail. Never publish actual counts, mailbox names, messages, console screenshots, private credentials, or client logs in the repository.
 
-For read-only work, require `readOnlyOverride: true` in the result of `proton_settings` and pass `readOnly: true` to `proton_read`. The worker makes that decision within the same serialized request as the message fetch. If the capability is missing, review the checkout and rerun Connect to refresh the installed copy. Do not retry a failed read with the flag removed.
+For read-only work, require `readOnlyOverride: true` in the result of `proton_settings` and pass `readOnly: true` to `proton_read`. The worker makes that decision within the same serialized request as the message fetch. If the capability is missing, review the checkout and run Refresh to update the installed copy. Do not retry a failed read with the flag removed.
 
 An optional local verification reads one recent unread message and checks the same mailbox, UIDVALIDITY, UID and headers against its search result. It verifies that the message is still unread and outputs only pass indicators or a failure stage. No subject, body, sender or identifier is printed or written to disk by this check. Run it only when you intend to inspect a live message.
 

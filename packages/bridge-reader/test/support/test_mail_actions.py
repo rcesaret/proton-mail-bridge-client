@@ -20,6 +20,7 @@ MARKED = ("UID SEARCH UID 7 DELETED", "* SEARCH 7")
 EXPUNGE = ("UID EXPUNGE 7", "* 2 EXPUNGE")
 UNDO = (r"UID STORE 7 -FLAGS.SILENT (\Deleted)",)
 PURGE = {"folder": "Trash", "uidValidity": 41, "uid": 7}
+DRIFT = "* OK [UIDVALIDITY 42] private detail"
 
 
 def selected(path="INBOX", validity=41, readonly=False):
@@ -141,6 +142,60 @@ class ActionTests(unittest.TestCase):
                 organize(self.client(*steps), "mark_read")
         with self.assertRaises(RuntimeError):
             execute(self.client(CAP, selected("Trash"), ABSENT), "proton_purge", PURGE)
+
+    def test_generation_change_before_mutation_stops_all_writes(self):
+        # No steps follow each generation change. Even one unexpected
+        # command (including a compensating STORE) fails ScriptedIMAP.
+        with self.assertRaises(RuntimeError):
+            organize(self.client(CAP, selected(), (FOUND[0], DRIFT, "* SEARCH 7")), "archive")
+        with self.assertRaises(RuntimeError):
+            authorize = (UNDELETED[0], DRIFT, "* SEARCH 7")
+            execute(self.client(CAP, selected("Trash"), FOUND, authorize), "proton_purge", PURGE)
+        for reply in ("* SEARCH", "* SEARCH 7"):
+            with self.subTest(reply=reply), self.assertRaises(RuntimeError):
+                check = ("UID SEARCH UID 7 SEEN", reply, "OK [UIDVALIDITY 42] changed")
+                organize(self.client(selected(), FOUND, check), "mark_read")
+
+    def test_generation_change_never_verifies_or_cleans_up_by_stale_uid(self):
+        for tail, status in [
+            ([(MARK[0], DRIFT)], "outcome_unknown"),
+            ([MARK, (MARKED[0], DRIFT, "* SEARCH 7")], "outcome_unknown"),
+            ([MARK, MARKED, (EXPUNGE[0], DRIFT)], "outcome_unknown"),
+            ([MARK, MARKED, EXPUNGE, (FOUND[0], DRIFT, "* SEARCH 7")], "accepted_unconfirmed"),
+            ([MARK, MARKED, EXPUNGE, (ABSENT[0], DRIFT, "* SEARCH")], "accepted_unconfirmed"),
+            ([MARK, MARKED, (EXPUNGE[0], "NO refused"), (FOUND[0], DRIFT, "* SEARCH 7")],
+             "outcome_unknown"),
+        ]:
+            with self.subTest(tail=tail):
+                client = self.client(CAP, selected("Trash"), FOUND, UNDELETED, *tail)
+                result = execute(client, "proton_purge", PURGE)
+                self.check(result, status)
+                self.assertNotIn("absentFromSource", result)
+                self.assertIn("Do not reuse", result["warning"])
+
+    def test_transfer_generation_change_never_returns_target_identity(self):
+        cmd = 'UID COPY 7 "Labels/Important"'
+        ack = "OK [COPYUID 99 7 23] moved"
+        for tail, status in [
+            ([(cmd, DRIFT, ack)], "outcome_unknown"),
+            ([(cmd, ack), (FOUND[0], DRIFT, "* SEARCH 7")], "accepted_unconfirmed"),
+            ([(cmd, ack), FOUND, selected("Labels/Important", 99, True),
+              ("UID SEARCH UID 23", DRIFT, "* SEARCH 23")], "accepted_unconfirmed"),
+        ]:
+            with self.subTest(tail=tail):
+                client = self.client(selected(), FOUND, *tail)
+                result = organize(client, "label", target="Labels/Important")
+                self.check(result, status)
+                self.assertNotIn("targetUid", result)
+                self.assertNotIn("targetUidValidity", result)
+
+    def test_generation_repeated_unchanged_is_tolerated_but_mixed_is_not(self):
+        same = "* OK [UIDVALIDITY 41] unchanged"
+        check = ("UID SEARCH UID 7 SEEN", same, "* SEARCH 7")
+        self.check(organize(self.client(selected(), (FOUND[0], same, same, "* SEARCH 7"),
+                                        check), "mark_read"))
+        with self.assertRaises(RuntimeError):
+            organize(self.client(selected(), (FOUND[0], same, DRIFT, "* SEARCH 7")), "mark_read")
 
     def test_exact_flag_changes(self):
         for action, operation, flag, check in [

@@ -32,7 +32,7 @@ test('optional mail check requires a compatible runtime and never drops readOnly
   assert.equal(calls.length,5)
   assert.equal(calls[3].name,'proton_read')
   assert.deepEqual(calls[3].args,{folder:'INBOX',uidValidity:5,uid:12345,readOnly:true})
-  assert.deepEqual(calls[4].args,{folder:'INBOX',unread:true,limit:1,beforeUid:12346})
+  assert.deepEqual(calls[4].args,{folder:'INBOX',uidValidity:5,unread:true,limit:1,beforeUid:12346})
   for (const [opts,stage,n] of [[{older:true},'settings',1],[{empty:true},'no_unread_sample',3],
     [{lost:true},'unread_recheck',5],[{fail:true},'read',4],[{patch:{uidValidity:9}},'read',4],
     [{patch:{untrusted:false}},'read',4],[{patch:{markRead:{}}},'read',4]]) {

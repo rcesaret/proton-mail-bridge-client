@@ -140,6 +140,8 @@ def execute(name, args, config, identity, confirm, connect=connection):
             raise ValueError("Invalid read mode")
         mark_after_read = config["markReadOnOpen"] and not peek
     if name == "proton_search":
+        # Another client can change the shared default folder between pages.
+        mail_read.validate_search_page(args)
         args = {"folder": config["defaultFolder"], "limit": config["pageSize"], **args}
     if name == "proton_purge":
         validate_fields(args, ("folder", "uid", "uidValidity"))

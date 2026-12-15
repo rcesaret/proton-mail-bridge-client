@@ -7,7 +7,8 @@ use CLOSE, unqualified EXPUNGE or a copy/delete emulation of MOVE here.
 import imaplib
 import re
 
-from mail_common import quote_mailbox, require_uid, select_mailbox, validate_fields, validate_uid
+from mail_common import (MailboxChanged, check_generation, quote_mailbox, require_uid,
+                         select_mailbox, validate_fields, validate_uid)
 
 
 _ID = ("folder", "uidValidity", "uid")
@@ -21,6 +22,7 @@ _DESTINATIONS = {"archive": "Archive", "trash": "Trash", "restore": "INBOX"}
 _MOVABLE = {"INBOX", "Archive", "Spam", "Sent"}
 _PROTOCOL_ERRORS = (imaplib.IMAP4.error, OSError, EOFError, RuntimeError, ValueError)
 _CHECK = "Check Bridge before retrying. The requested state was not confirmed."
+_CHANGED = "Mailbox identity changed. Do not reuse the old UID. Inspect Bridge before acting."
 _DELETED = r"Check the selected UID in Bridge before retrying. It may still have the \Deleted flag."
 
 
@@ -51,6 +53,8 @@ def _write(info, send, verify):
     """Distinguish a lost acknowledgement from an inconclusive readback."""
     try:
         status, _ = send()
+    except MailboxChanged:
+        return _outcome(info, "outcome_unknown", _CHANGED)
     except _PROTOCOL_ERRORS:
         return _outcome(info, "outcome_unknown", _CHECK)
     if status != "OK":
@@ -58,6 +62,8 @@ def _write(info, send, verify):
     try:
         if verify():
             return _outcome(info, "verified")
+    except MailboxChanged:
+        return _outcome(info, "accepted_unconfirmed", _CHANGED)
     except _PROTOCOL_ERRORS:
         pass
     return _outcome(info, "accepted_unconfirmed", _CHECK)
@@ -73,8 +79,17 @@ def _require_capability(client, capability):
         raise RuntimeError("Required IMAP capability unavailable")
 
 
-def _matches(client, uid, *criteria):
-    status, rows = client.uid("SEARCH", None, "UID", str(uid), *criteria)
+def _command(client, info, *args):
+    # A new generation invalidates the identity even if the same numeric
+    # UID still exists. Check before another write or a SELECT clears it.
+    result = client.uid(*args)
+    check_generation(client, info["uidValidity"])
+    return result
+
+
+def _matches(client, info, *criteria):
+    uid = info["uid"]
+    status, rows = _command(client, info, "SEARCH", None, "UID", str(uid), *criteria)
     if status == "OK" and rows == [str(uid).encode("ascii")]:
         return True
     if status == "OK" and rows == [b""]:
@@ -85,12 +100,12 @@ def _matches(client, uid, *criteria):
 def _flag(client, info):
     uid = info["uid"]
     operation, flag, criterion = _FLAGS[info["action"]]
-    if _matches(client, uid, criterion):
+    if _matches(client, info, criterion):
         return _outcome({**info, "unchanged": True}, "verified")
     return _write(
         info,
-        lambda: client.uid("STORE", str(uid), operation + "FLAGS.SILENT", f"({flag})"),
-        lambda: _matches(client, uid, criterion),
+        lambda: _command(client, info, "STORE", str(uid), operation + "FLAGS.SILENT", f"({flag})"),
+        lambda: _matches(client, info, criterion),
     )
 
 
@@ -115,15 +130,15 @@ def _transfer(client, info):
             return False
         validate_uid(validity)
         validate_uid(new_uid)
-        if _matches(client, uid) != copying:
+        if _matches(client, info) != copying:
             return False
         if select_mailbox(client, info["target"]) != validity:
             return False
-        require_uid(client, new_uid)
+        require_uid(client, new_uid, generation=validity)
         info.update(targetUidValidity=validity, targetUid=new_uid)
         return True
 
-    return _write(info, lambda: client.uid(command, str(uid), destination), verify)
+    return _write(info, lambda: _command(client, info, command, str(uid), destination), verify)
 
 
 def _remove(client, info):
@@ -132,26 +147,30 @@ def _remove(client, info):
     # Gluon 7e800978 scopes \Deleted to the selected mailbox in updates.go.
     # This function is reachable only for a label's own UID or a Trash UID.
     uid = info["uid"]
-    if not _matches(client, uid, "UNDELETED"):
+    if not _matches(client, info, "UNDELETED"):
         raise RuntimeError("UID missing or already marked for deletion")
     phase = "outcome_unknown"
     try:
-        status, _ = client.uid("STORE", str(uid), "+FLAGS.SILENT", r"(\Deleted)")
+        status, _ = _command(client, info, "STORE", str(uid), "+FLAGS.SILENT", r"(\Deleted)")
         if status != "OK":
             return _outcome(info, "rejected", "Bridge rejected the flag change.")
-        if not _matches(client, uid, "DELETED"):
+        if not _matches(client, info, "DELETED"):
             return _outcome(info, "accepted_unconfirmed", _DELETED)
-        status, _ = client.uid("EXPUNGE", str(uid))
+        status, _ = _command(client, info, "EXPUNGE", str(uid))
         phase = "accepted_unconfirmed" if status == "OK" else "rejected"
-        if not _matches(client, uid):
+        if not _matches(client, info):
             if status == "OK":
                 return _outcome({**info, "absentFromSource": True}, "verified")
             return _outcome(info, "outcome_unknown", _CHECK)
         # A failed or ineffective expunge must not leave our mark for a
         # subsequent client to expunge. Never retry the expunge itself.
-        status, _ = client.uid("STORE", str(uid), "-FLAGS.SILENT", r"(\Deleted)")
-        if status == "OK" and _matches(client, uid, "UNDELETED"):
+        status, _ = _command(client, info, "STORE", str(uid), "-FLAGS.SILENT", r"(\Deleted)")
+        if status == "OK" and _matches(client, info, "UNDELETED"):
             return _outcome(info, phase, "UID still present. The deletion flag was cleared.")
+    except MailboxChanged:
+        # An earlier STORE may have been accepted, even if EXPUNGE failed.
+        # Never attempt to clear a deletion flag by a now-invalid UID.
+        return _outcome(info, "outcome_unknown" if phase == "rejected" else phase, _CHANGED)
     except _PROTOCOL_ERRORS:
         pass
     return _outcome(info, phase, _DELETED)
@@ -198,7 +217,7 @@ def _message(client, name, args):
         _require_capability(client, b"MOVE")
     if select_mailbox(client, info["folder"], readonly=False) != info["uidValidity"]:
         raise RuntimeError("UIDVALIDITY changed")
-    require_uid(client, info["uid"])
+    require_uid(client, info["uid"], generation=info["uidValidity"])
     if action in _FLAGS:
         return _flag(client, info)
     if action in ("purge", "unlabel"):
