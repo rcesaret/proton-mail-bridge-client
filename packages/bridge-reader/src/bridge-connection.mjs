@@ -25,19 +25,25 @@ function certificate(pem) {
   return new X509Certificate(pem)
 }
 
+function interval(value) {
+  const {afterUid,throughUid} = record(value,['afterUid','throughUid'])
+  check(bounded(afterUid,0,maxUid) && bounded(throughUid,afterUid,Math.min(afterUid+250,maxUid)))
+  return Object.freeze({afterUid,throughUid})
+}
+
 function configuration(options) {
-  const { port,mode,ca,pin,mailbox,credentials,timeoutMs=5000,range } =
-    record(options,['port','mode','ca','pin','mailbox','credentials','timeoutMs','range'])
+  const { port,mode,ca,pin,mailbox,credentials,timeoutMs=5000,range,planRange } =
+    record(options,['port','mode','ca','pin','mailbox','credentials','timeoutMs','range','planRange'])
   check(bounded(port,1,65535) && (mode === 'implicit' || mode === 'starttls'))
   check(typeof credentials === 'function' && bounded(timeoutMs,1,30000))
   // A literal ASCII mailbox, not a pattern or modified UTF-7 name.
   check(validString(mailbox,128) && mailbox.split('/').every(part =>
     /^[A-Za-z0-9][A-Za-z0-9._ -]*$/.test(part) && part.trim() === part))
   const request = {port,mode,mailbox,credentials,timeoutMs,ca:certificate(ca).toString(),pin:certificate(pin).raw}
-  if (range !== undefined) {
-    const {afterUid,throughUid} = record(range,['afterUid','throughUid'])
-    check(bounded(afterUid,0,maxUid) && bounded(throughUid,afterUid,Math.min(afterUid+250,maxUid)))
-    request.range = Object.freeze({afterUid,throughUid})
+  if (range !== undefined) request.range = interval(range)
+  if (planRange !== undefined) {
+    check(range === undefined && typeof planRange === 'function')
+    request.planRange=planRange
   }
   return Object.freeze(request)
 }
@@ -95,7 +101,10 @@ function selection({lines,done}) {
   return result
 }
 
-function inventory({lines}, range, status) {
+function inventory({lines,done}, range, status) {
+  // Gluon can flag a pending expunge in a successful tagged SEARCH response.
+  // Never advance a checkpoint on a result with an unhandled response code.
+  check(!/^[A-Z]\d+ OK +\[/i.test(done))
   check(lines.length===1 && /^\* SEARCH(?: [1-9]\d{0,9})*$/i.test(lines[0]))
   const uids=lines[0].split(' ').slice(2).map(Number)
   check(uids.length<=status.exists && new Set(uids).size===uids.length)
@@ -110,7 +119,9 @@ function inventory({lines}, range, status) {
  * Inspect one mailbox on IPv4 loopback. The caller supplies independently
  * trusted public PEM certificates (ca, pin) and an async credentials callback
  * returning {username,password}. The optional finite UID interval is open on
- * the left and closed on the right. UIDNEXT is a ceiling, not an arrival count.
+ * the left and closed on the right. Instead of a fixed range, the owner may
+ * supply planRange(generation, upperUid) to return {afterUid,throughUid}
+ * inside this connection. UIDNEXT minus one is an upper bound, not a count.
  * Status by itself certifies no UID inventory or upstream synchronization.
  * Unsupported servers and uncertain outcomes fail closed without raw errors.
  */
@@ -180,14 +191,19 @@ export async function inspectBridge(options) {
       const examine=async()=>selection(await command('EXAMINE '+quote(config.mailbox)))
       const before=await examine()
       const result={...before,readOnly:true,upstreamSync:'unknown'}
-      if (config.range) {
+      if (config.range || config.planRange) {
         stage='INVENTORY'
-        const {afterUid,throughUid}=config.range
-        check(before.uidNext!==null && throughUid<before.uidNext)
+        check(before.uidNext!==null)
+        current()
+        const plan=config.planRange
+        const range=plan ? interval(await plan(before.generation,before.uidNext-1)) : config.range
+        current()
+        const {afterUid,throughUid}=range
+        check(throughUid<before.uidNext)
         // A reversed IMAP sequence set still fetches data. Never issue a
         // search when the open-left range has zero width.
-        const uids=afterUid===throughUid ? Object.freeze([]) :
-          inventory(await command('UID SEARCH UID '+(afterUid+1)+':'+throughUid),config.range,before)
+        const uids=afterUid===throughUid || before.exists===0 ? Object.freeze([]) :
+          inventory(await command('UID SEARCH UID '+(afterUid+1)+':'+throughUid),range,before)
         stage='RECHECK'
         const after=await examine()
         check(after.generation===before.generation && after.uidNext===before.uidNext && after.exists===before.exists)

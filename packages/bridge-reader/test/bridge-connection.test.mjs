@@ -216,3 +216,75 @@ for (const [floor,exists,next] of [[0,0,1],[42,2,43]]) {
       'EXAMINE "Review"','EXAMINE "Review"','LOGOUT'])
   })
 }
+
+test('Gluon search with an expunge warning cannot certify a UID inventory',async t=>{
+  const server=await startFixture(t,{inspection:{...inspection(),search({tag,line}){
+    line('* SEARCH 41 42')
+    line(tag+' OK [ExpungeIssued] UID SEARCH')
+  }}})
+  await assert.rejects(inspectBridge(config(server,{range})),{code:'INVENTORY'})
+})
+
+test('plan one finite search after read-only selection with Gluon-style responses',async t=>{
+  const server=await startFixture(t,{inspection:{...inspection(),examine({line,tag}){
+    line('* FLAGS (\\Seen \\Flagged)')
+    line('* 2 EXISTS')
+    line('* 0 RECENT')
+    line('* OK [PERMANENTFLAGS (\\Seen \\Flagged)]')
+    line('* OK [UIDNEXT 43]')
+    line('* OK [UIDVALIDITY 100]')
+    line('* OK [UNSEEN 1]')
+    line(tag+' OK [READ-ONLY] EXAMINE')
+  }}})
+  const requests=[]
+  const planRange=(generation,upperUid)=>{
+    requests.push({generation,upperUid})
+    return {afterUid:0,throughUid:upperUid}
+  }
+  const result=await inspectBridge(config(server,{planRange}))
+  assert.deepEqual(requests,[{generation:'100',upperUid:42}])
+  assert.deepEqual(result.inventory.uids,[41,42])
+  assert.equal(server.state.logins,1)
+  assert.equal(server.state.commands.filter(s=>s.startsWith('EXAMINE ')).length,2)
+})
+
+test('a planner may not override a fixed range or run without a UID ceiling',async t=>{
+  const server=await startFixture(t)
+  let calls=0
+  const planRange=()=>{calls++;return range}
+  await assert.rejects(inspectBridge(config(server,{range,planRange})),{code:'CONFIG'})
+  await assert.rejects(inspectBridge(config(server,{planRange:1})),{code:'CONFIG'})
+  assert.equal(server.state.peers.length,0)
+  await assert.rejects(inspectBridge(config(server,{planRange})),{code:'INVENTORY'})
+  assert.equal(calls,0)
+  assert.equal(server.state.logins,1)
+})
+
+test('invalid or failed plans cannot trigger UID SEARCH',async t=>{
+  const server=await startFixture(t,{inspection:inspection()})
+  for (const planRange of [
+    ()=>({afterUid:0,throughUid:43}),
+    ()=>({afterUid:0,throughUid:251}),
+    ()=>({afterUid:2,throughUid:1}),
+    ()=>({...range,upperUid:42}),
+    async()=>{throw new Error('local private error')},
+  ]) {
+    await assert.rejects(inspectBridge(config(server,{planRange})),{
+      code:'INVENTORY',message:'Read-only Bridge inspection failed',
+    })
+  }
+  assert.ok(!server.state.commands.some(line=>line.startsWith('UID SEARCH')))
+})
+
+test('an empty mailbox with historical UID gaps never needs SEARCH',async t=>{
+  const server=await startFixture(t,{inspection:{examine({line,tag}){
+    line('* 0 EXISTS')
+    line('* OK [UIDNEXT 43]')
+    line('* OK [UIDVALIDITY 100]')
+    line(tag+' OK [READ-ONLY] EXAMINE')
+  }}})
+  const result=await inspectBridge(config(server,{range}))
+  assert.deepEqual(result.inventory.uids,[])
+  assert.ok(!server.state.commands.some(line=>line.startsWith('UID SEARCH')))
+  assert.equal(server.state.commands.filter(s=>s.startsWith('EXAMINE ')).length,2)
+})

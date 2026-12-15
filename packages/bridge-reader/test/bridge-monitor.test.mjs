@@ -17,14 +17,12 @@ function collect(server,at,synced) {
   }
   return async (_,plan)=>{
     if (!synced) return {scope,complete:false}
-    const status=await inspectBridge(config)
-    if (status.uidNext===null) throw new Error('Missing UID ceiling')
-    const coverage=plan(status.generation,status.uidNext-1)
-    const {afterUid,throughUid}=coverage
-    const scan=await inspectBridge({...config,range:{afterUid,throughUid}})
-    if (scan.generation!==status.generation || scan.uidNext<status.uidNext) {
-      throw new Error('Mailbox changed between connections')
-    }
+    let coverage
+    const scan=await inspectBridge({...config,planRange(generation,upperUid) {
+      coverage=plan(generation,upperUid)
+      const {afterUid,throughUid}=coverage
+      return {afterUid,throughUid}
+    }})
     const {uids,generationAfter}=scan.inventory
     return {scope,at,coverage,generation:scan.generation,generationAfter,uids,complete:true}
   }
@@ -37,7 +35,7 @@ async function fixture(t) {
   const searches=[]
   let now=Date.UTC(2026,0,1)
   // Each poll starts a fresh collector and server. Only the checkpoint survives.
-  async function poll({uids=[],next=1,generation=100,synced=true,drift={},omit}={}) {
+  async function poll({uids=[],next=1,generation=100,synced=true,drift={},omit,expunge=false}={}) {
     let observations=0
     const server=await startFixture(t,{inspection:{
       examine({line,tag}) {
@@ -51,11 +49,17 @@ async function fixture(t) {
         searches.push(request)
         const [lo,hi]=request.split(' ').at(-1).split(':').map(Number)
         line(['* SEARCH',...uids.filter(uid=>uid>=lo && uid<=hi && uid!==omit)].join(' '))
-        line(tag+' OK searched')
+        line(tag+(expunge?' OK [EXPUNGEISSUED] UID SEARCH':' OK searched'))
       },
     }})
     now+=1000
-    return pollMonitor(file,collect(server,new Date(now).toISOString(),synced),{scope,now,maxUids:250})
+    const result=await pollMonitor(file,collect(server,new Date(now).toISOString(),synced),{scope,now,maxUids:250})
+    assert.ok(server.state.logins <= (synced ? 1 : 0))
+    if (result.notice.status==='ok' || result.notice.status==='baseline') {
+      assert.equal(server.state.logins,1)
+      assert.equal(observations,2)
+    }
+    return result
   }
   return {file,poll,searches}
 }
@@ -85,7 +89,7 @@ test('resume a bounded inventory after restart and defer arrivals above its froz
 test('generation drift, missing or regressed ceilings and impossible partial results preserve the baseline',async t=>{
   const {file,poll}=await fixture(t)
   const baseline=await poll({uids:[1],next:2})
-  for (const change of [{drift:{generation:101}},{next:null},{next:301,drift:{next:300}},{omit:2}]) {
+  for (const change of [{drift:{generation:101}},{next:null},{next:301,drift:{next:300}},{omit:2},{expunge:true}]) {
     const outcome=await poll({uids:[1,2,3],next:4,...change})
     assert.equal(outcome.notice.status,'stale')
     assert.equal(outcome.pending,null)
